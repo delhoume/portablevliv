@@ -4,6 +4,10 @@
 #include "viewer_status.hpp"
 #include "overview.hpp"
 
+#ifdef __APPLE__
+#define GL_SILENCE_DEPRECATION
+#endif
+
 #include <vips/vips.h>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
@@ -296,9 +300,10 @@ void draw_view(Viewer& viewer) {
 
     const auto& levels = viewer.image->levels();
     const auto base = levels[0];
-    if (viewer.fit) {
-        viewer.zoom = std::min(static_cast<double>(available.x) / base.width,
-                               static_cast<double>(available.y) / base.height);
+    const double fit_zoom = std::min(static_cast<double>(available.x) / base.width,
+                                     static_cast<double>(available.y) / base.height);
+    if (viewer.fit || viewer.zoom < fit_zoom) {
+        viewer.zoom = fit_zoom;
         viewer.offset_x = (available.x - base.width * viewer.zoom) / 2;
         viewer.offset_y = (available.y - base.height * viewer.zoom) / 2;
         viewer.fit = false;
@@ -306,7 +311,8 @@ void draw_view(Viewer& viewer) {
     ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsItemHovered() && io.MouseWheel != 0) {
         double old = viewer.zoom;
-        viewer.zoom = std::clamp(old * std::pow(1.25, io.MouseWheel), 1e-9, 64.0);
+        viewer.zoom = std::clamp(old * std::pow(1.25, io.MouseWheel),
+                                 fit_zoom, std::max(64.0, fit_zoom));
         double x = io.MousePos.x - origin.x, y = io.MousePos.y - origin.y;
         viewer.offset_x = x - (x - viewer.offset_x) * viewer.zoom / old;
         viewer.offset_y = y - (y - viewer.offset_y) * viewer.zoom / old;

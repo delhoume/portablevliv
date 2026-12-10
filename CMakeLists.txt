@@ -52,24 +52,26 @@ add_library(vliv_imgui STATIC
 target_include_directories(vliv_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(vliv_imgui PUBLIC glfw OpenGL::GL)
 
-add_library(vliv_image STATIC portable/image.cpp portable/avi.cpp portable/deepzoom.cpp portable/http.cpp portable/khufu.cpp portable/plugins.cpp portable/tile_budget.cpp portable/viewer_status.cpp portable/overview.cpp)
-target_include_directories(vliv_image PUBLIC portable)
+add_library(vliv_image STATIC src/image.cpp src/avi.cpp src/deepzoom.cpp src/http.cpp src/khufu.cpp src/plugins.cpp src/tile_budget.cpp src/viewer_status.cpp src/overview.cpp)
+target_include_directories(vliv_image PUBLIC src)
 target_link_libraries(vliv_image PUBLIC PkgConfig::VIPS PkgConfig::FFMPEG PkgConfig::DEEPZOOM ${CMAKE_DL_LIBS}
   PRIVATE nlohmann_json::nlohmann_json)
 
-add_executable(vliv-portable portable/main.cpp)
+add_executable(vliv-portable src/main.cpp)
 target_link_libraries(vliv-portable PRIVATE vliv_image vliv_imgui nfd)
 
 if(APPLE)
   set(VLIV_MACOS_BUNDLE_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}" CACHE PATH
       "Directory for the macOS application bundle (use a native macOS filesystem)")
-  add_executable(vliv-macos MACOSX_BUNDLE EXCLUDE_FROM_ALL portable/main.cpp)
+  set_source_files_properties(assets/vliv.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+  add_executable(vliv-macos MACOSX_BUNDLE EXCLUDE_FROM_ALL src/main.cpp assets/vliv.icns)
   target_link_libraries(vliv-macos PRIVATE vliv_image vliv_imgui nfd)
   target_compile_definitions(vliv-macos PRIVATE VLIV_MACOS_BUNDLE=1)
   set_target_properties(vliv-macos PROPERTIES
     OUTPUT_NAME vliv-portable
     RUNTIME_OUTPUT_DIRECTORY "${VLIV_MACOS_BUNDLE_OUTPUT_DIR}"
     MACOSX_BUNDLE_BUNDLE_NAME "Vliv"
+    MACOSX_BUNDLE_ICON_FILE "vliv.icns"
     MACOSX_BUNDLE_GUI_IDENTIFIER "org.vliv.viewer")
   pkg_get_variable(VIPS_LIBRARY_DIR vips libdir)
   if(NOT VIPS_LIBRARY_DIR)
@@ -81,7 +83,7 @@ if(APPLE)
   endif()
   pkg_get_variable(MAGICK_LIBRARY_DIR MagickCore libdir)
   pkg_get_variable(MAGICK_PREFIX MagickCore prefix)
-  configure_file(portable/bundle-macos.cmake.in
+  configure_file(src/bundle-macos.cmake.in
                  "${CMAKE_CURRENT_BINARY_DIR}/bundle-macos.cmake" @ONLY)
   add_custom_target(vliv-macos-bundle
     COMMAND ${CMAKE_COMMAND}
@@ -91,8 +93,8 @@ if(APPLE)
     VERBATIM)
 endif()
 
-add_library(vliv_debug_plugin MODULE portable/debug_plugin.c)
-target_include_directories(vliv_debug_plugin PRIVATE portable)
+add_library(vliv_debug_plugin MODULE src/debug_plugin.c)
+target_include_directories(vliv_debug_plugin PRIVATE src)
 set_target_properties(vliv_debug_plugin PROPERTIES
   PREFIX ""
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
@@ -100,31 +102,31 @@ set_target_properties(vliv_debug_plugin PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(vliv_overview_test portable/overview_test.cpp)
+  add_executable(vliv_overview_test src/overview_test.cpp)
   target_link_libraries(vliv_overview_test PRIVATE vliv_image)
   add_test(NAME portable-overview COMMAND vliv_overview_test)
-  add_executable(vliv_tile_test portable/tile_budget_test.cpp)
+  add_executable(vliv_tile_test src/tile_budget_test.cpp)
   target_link_libraries(vliv_tile_test PRIVATE vliv_image)
   add_test(NAME portable-tile-budget COMMAND vliv_tile_test)
-  add_executable(vliv_image_test portable/image_test.cpp)
+  add_executable(vliv_image_test src/image_test.cpp)
   target_link_libraries(vliv_image_test PRIVATE vliv_image)
   add_test(NAME portable-image
     COMMAND vliv_image_test $<TARGET_FILE:vliv_debug_plugin> ${CMAKE_BINARY_DIR})
-  add_executable(vliv_format_test portable/format_test.cpp)
+  add_executable(vliv_format_test src/format_test.cpp)
   target_link_libraries(vliv_format_test PRIVATE vliv_image)
   add_test(NAME portable-formats COMMAND vliv_format_test ${CMAKE_BINARY_DIR})
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
-    add_executable(vliv_khufu_test portable/khufu_test.cpp)
+    add_executable(vliv_khufu_test src/khufu_test.cpp)
     target_link_libraries(vliv_khufu_test PRIVATE vliv_image)
     add_test(NAME khufu-image COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/portable/khufu_test_server.py $<TARGET_FILE:vliv_khufu_test>)
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/khufu_test_server.py $<TARGET_FILE:vliv_khufu_test>)
   else()
     message(WARNING "Python 3 not found; Khufu mock server tests will not run")
   endif()
   find_program(FFMPEG_EXECUTABLE ffmpeg)
   if(FFMPEG_EXECUTABLE)
-    add_executable(vliv_avi_test portable/avi_test.cpp)
+    add_executable(vliv_avi_test src/avi_test.cpp)
     target_link_libraries(vliv_avi_test PRIVATE vliv_image)
     add_test(NAME avi-fixture COMMAND ${FFMPEG_EXECUTABLE} -y -v error
       -f lavfi -i testsrc2=size=32x16:rate=1 -frames:v 101 -c:v ffv1

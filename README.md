@@ -1,0 +1,85 @@
+# vliv-portable
+
+`vliv-portable` is a desktop image viewer for large and tiled images. It supports image formats recognized by libvips, AVI files, local or remote Deep Zoom Image (`.dzi`) sources, and tiled images exposed by a Khufu-compatible HTTP(S) server.
+
+## Requirements
+
+- CMake 3.20 or newer and a C/C++17 compiler
+- `pkg-config`
+- Development packages discoverable by CMake/pkg-config: libvips, FFmpeg (`libavformat`, `libavcodec`, `libavutil`, and `libswscale`), libxml2, libcurl 7.62.0 or newer, GLFW 3.3 or newer, and OpenGL
+- Network access during the initial configure so CMake FetchContent can retrieve Dear ImGui, Native File Dialog Extended, and nlohmann json
+- Optional for tests: Python 3 and the `ffmpeg` executable
+
+## Build
+
+From the repository root:
+
+```sh
+cmake -S . -B build
+cmake --build build --target vliv-portable
+```
+
+If libvips is installed with Homebrew but CMake reports `No package 'vips' found`, check that CMake is not using another installation of `pkg-config`, such as Miniconda's. On macOS, the following configuration uses Homebrew's `pkg-config`, adds paths for keg-only dependencies, and refreshes cached package checks:
+
+```sh
+export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig:$(brew --prefix libxml2)/lib/pkgconfig:$(brew --prefix curl)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+cmake -S . -B build -U '__pkg_config_checked_*' \
+  -DPKG_CONFIG_EXECUTABLE="$(brew --prefix pkgconf)/bin/pkg-config"
+```
+
+If CMake then reports a missing SDK path under `PkgConfig::VIPS`, Homebrew's `libffi.pc` may reference an SDK that is no longer installed. Add `-DPKG_CONFIG_ARGN="--define-variable=homebrew_sdkroot=$(xcrun --show-sdk-path)"` to the configuration command above; keep `-U '__pkg_config_checked_*'` to refresh the cached paths.
+
+On macOS, build the application bundle with:
+
+```sh
+cmake --build build --target vliv-macos-bundle
+```
+
+By default, the bundle is generated in the build directory. If that directory is on a non-native filesystem, macOS signing can fail on `._` metadata files. Configure a bundle output directory on a native macOS filesystem and rebuild instead:
+
+```sh
+cmake -S . -B build -DVLIV_MACOS_BUNDLE_OUTPUT_DIR="$HOME/vliv-bundles"
+cmake --build build --target vliv-macos-bundle
+```
+
+The signed bundle will be at `~/vliv-bundles/vliv-portable.app`. Choose another output directory if you already have a bundle there. For dependency details, see the [dependency map](.github/modernize/assessment/engines/facts/dependency-map.md).
+The bundle icon's editable artwork is in [`assets/vliv-icon.svg`](assets/vliv-icon.svg).
+
+## Use
+
+Launch the viewer with no argument to open an empty window, or pass an image path or supported URL to open it immediately:
+
+```sh
+./build/vliv-portable
+./build/vliv-portable /path/to/image.tif
+./build/vliv-portable /path/to/image.dzi
+./build/vliv-portable https://example.test/path/to/image.dzi
+./build/vliv-portable https://example.test/khufu
+```
+
+You can also enter a path or URL in the window and press Enter, click **Open** to choose a local file, or drag and drop a file onto the window. Use **Fit** to fit the image to the viewing area. Scroll over the image to zoom (the fitted size is the zoom-out limit) and drag with the left mouse button to pan.
+
+The URL form for a Khufu server should be its base URL (or its `/info` endpoint). When a server catalog is loaded, choose an image from the **Khufu image** menu.
+
+## Plugins
+
+At startup, the application looks for compatible plugin libraries in a `plugins/` directory relative to its current working directory. CMake places the included debug plugin in `build/plugins`; to load it, run the viewer from the build directory:
+
+```sh
+cd build
+./vliv-portable /path/to/image
+```
+
+The plugin ABI is defined in [`src/plugin.h`](src/plugin.h).
+
+## Tests
+
+Configure and build the test targets, then run CTest:
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The Khufu mock-server test is added when Python 3 is available. The AVI fixture and related tests are added when the `ffmpeg` executable is available.
