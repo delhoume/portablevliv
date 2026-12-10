@@ -1,4 +1,5 @@
 #include "image.hpp"
+#include "overview.hpp"
 
 #include <vips/vips.h>
 
@@ -169,6 +170,58 @@ int main(int argc, char **argv) {
             image = plugins.open(debug.string());
             require(image && image->levels().size() == 9, "Plugin image not opened");
             require(!plugins.open("other.png"), "Plugin accepted wrong extension");
+
+            auto gallery_dir = dir / "vliv-directory-gallery-test";
+            require(std::filesystem::create_directory(gallery_dir), "Gallery fixture directory already exists");
+            struct GalleryCleanup {
+                std::filesystem::path path;
+                ~GalleryCleanup() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+            } gallery_cleanup{gallery_dir};
+            require(std::filesystem::create_directory(gallery_dir / "nested"), "Cannot create gallery subfolder");
+            VipsImage *gallery_raw = nullptr;
+            require(vips_black(&gallery_raw, 16, 8, "bands", 3, nullptr) == 0,
+                    "Cannot create gallery fixture");
+            int png_saved = vips_pngsave(gallery_raw, (gallery_dir / "image.png").string().c_str(), nullptr);
+            int tif_saved = vips_tiffsave(gallery_raw, (gallery_dir / "image.tif").string().c_str(), nullptr);
+            g_object_unref(gallery_raw);
+            require(png_saved == 0 && tif_saved == 0, "Cannot save gallery fixtures");
+            std::filesystem::copy_file(gallery_dir / "image.png", gallery_dir / "._image.png");
+            std::filesystem::copy_file(gallery_dir / "image.png", gallery_dir / "nested" / "hidden.png");
+            std::filesystem::copy_file(dzi, gallery_dir / "image.dzi");
+            for (const char *name : {"notes.txt", "fake.dzi", "fake.avi", "fake.tif",
+                                     "fake.png", "plugin.vld"}) {
+                std::ofstream out(gallery_dir / name);
+                require(out.good(), "Cannot create gallery fixture");
+            }
+            {
+                const char avi_header[] = {'R', 'I', 'F', 'F', 4, 0, 0, 0, 'A', 'V', 'I', ' '};
+                std::ofstream out(gallery_dir / "movie.avi", std::ios::binary);
+                out.write(avi_header, sizeof(avi_header));
+                require(out.good(), "Cannot create AVI header fixture");
+            }
+            auto entries = scan_image_directory(gallery_dir.string(), plugins);
+            require(entries.size() == 6 && entries.front().directory &&
+                    std::filesystem::path(entries.front().path).filename() == "nested",
+                    "Gallery did not filter files or put folders first");
+            bool found_tiff = false, found_plugin = false;
+            for (const auto& entry : entries) {
+                auto name = std::filesystem::path(entry.path).filename().string();
+                require(name != "notes.txt" && name != "._image.png" && name != "hidden.png" &&
+                        name != "fake.dzi" && name != "fake.avi" &&
+                        name != "fake.tif" && name != "fake.png",
+                        "Gallery included unsupported or recursive content");
+                if (name == "image.tif") {
+                    found_tiff = true;
+                    auto tiff = open_local_image(entry.path);
+                    auto preview = make_thumbnail(*tiff, 20, 20);
+                    require(preview.image_size.width == 16 && preview.image_size.height == 8 &&
+                            preview.width == 20 && preview.height == 10 && preview.pixels[3] == 255,
+                            "Cannot create a local TIFF thumbnail");
+                }
+                if (name == "plugin.vld")
+                    found_plugin = entry.plugin;
+            }
+            require(found_tiff && found_plugin, "Gallery missed TIFF or plugin-supported image");
         }
         pixels = image->read(0, 256, 257, 1, 1);
         require(pixels[0] == 255 && pixels[1] == 255 && pixels[3] == 255,

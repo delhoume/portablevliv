@@ -21,6 +21,7 @@ endif()
 pkg_check_modules(DEEPZOOM REQUIRED IMPORTED_TARGET libxml-2.0 libcurl>=7.62.0)
 find_package(glfw3 3.3 REQUIRED)
 find_package(OpenGL REQUIRED)
+find_package(Threads REQUIRED)
 
 include(FetchContent)
 FetchContent_Declare(imgui
@@ -52,20 +53,20 @@ add_library(vliv_imgui STATIC
 target_include_directories(vliv_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(vliv_imgui PUBLIC glfw OpenGL::GL)
 
-add_library(vliv_image STATIC src/image.cpp src/avi.cpp src/deepzoom.cpp src/http.cpp src/khufu.cpp src/plugins.cpp src/tile_budget.cpp src/viewer_status.cpp src/overview.cpp)
+add_library(vliv_image STATIC src/image.cpp src/avi.cpp src/deepzoom.cpp src/http.cpp src/khufu.cpp src/plugins.cpp src/tile_budget.cpp src/viewer_status.cpp src/overview.cpp src/directory_gallery.cpp)
 target_include_directories(vliv_image PUBLIC src)
 target_link_libraries(vliv_image PUBLIC PkgConfig::VIPS PkgConfig::FFMPEG PkgConfig::DEEPZOOM ${CMAKE_DL_LIBS}
   PRIVATE nlohmann_json::nlohmann_json)
 
 add_executable(vliv-portable src/main.cpp)
-target_link_libraries(vliv-portable PRIVATE vliv_image vliv_imgui nfd)
+target_link_libraries(vliv-portable PRIVATE vliv_image vliv_imgui nfd Threads::Threads)
 
 if(APPLE)
   set(VLIV_MACOS_BUNDLE_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}" CACHE PATH
       "Directory for the macOS application bundle (use a native macOS filesystem)")
   set_source_files_properties(assets/vliv.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
   add_executable(vliv-macos MACOSX_BUNDLE EXCLUDE_FROM_ALL src/main.cpp assets/vliv.icns)
-  target_link_libraries(vliv-macos PRIVATE vliv_image vliv_imgui nfd)
+  target_link_libraries(vliv-macos PRIVATE vliv_image vliv_imgui nfd Threads::Threads)
   target_compile_definitions(vliv-macos PRIVATE VLIV_MACOS_BUNDLE=1)
   set_target_properties(vliv-macos PROPERTIES
     OUTPUT_NAME vliv-portable

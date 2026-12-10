@@ -29,6 +29,7 @@ public:
     Plugins& operator=(const Plugins&) = delete;
     void load(const std::string& path);
     std::vector<std::string> load_directory(const std::string& path);
+    bool accepts(const std::string& path) const;
     std::unique_ptr<Image> open(const std::string& path) const;
 private:
     struct Impl;
@@ -36,6 +37,7 @@ private:
 };
 
 std::unique_ptr<Image> open_vips_image(const std::string& path);
+std::unique_ptr<Image> open_local_image(const std::string& path);
 std::unique_ptr<Image> open_avi_image(const std::string& path);
 std::unique_ptr<Image> open_vips_buffer(const void *data, size_t size);
 std::unique_ptr<Image> open_deepzoom_image(const std::string& path);
@@ -56,7 +58,23 @@ struct KhufuCatalog {
     std::vector<KhufuImageInfo> images;
 };
 
+struct ImageThumbnail {
+    uint32_t width, height;
+    std::vector<uint8_t> pixels;
+    LevelSize image_size;
+    size_t level_count;
+};
+
+struct LocalGalleryItem {
+    std::string path;
+    bool plugin;
+    bool directory;
+};
+
+std::vector<LocalGalleryItem> scan_image_directory(const std::string& path, const Plugins& plugins);
 KhufuCatalog load_khufu_catalog(const std::string& server);
 std::unique_ptr<Image> open_khufu_image(const KhufuCatalog& catalog, size_t index);
+ImageThumbnail read_khufu_thumbnail(const KhufuCatalog& catalog, size_t index,
+                                    uint32_t width, uint32_t height);
 
 #endif

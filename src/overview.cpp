@@ -12,21 +12,53 @@ uint32_t sample(uint32_t position, uint32_t source, uint32_t output) {
     return static_cast<uint32_t>((static_cast<uint64_t>(position) * 2 + 1) * source /
                                  (static_cast<uint64_t>(output) * 2));
 }
-}
-
-Overview::Overview(const std::vector<LevelSize>& levels, uint32_t target_width, uint32_t target_height) {
-    if (levels.size() < 2 || !target_width || !target_height || !levels[0].width || !levels[0].height)
+uint32_t overview_level(const std::vector<LevelSize>& levels, uint32_t target_width) {
+    if (levels.size() < 2)
         throw std::runtime_error("Invalid overview dimensions");
-    level_ = 1;
+    uint32_t selected = 1;
     auto distance = [target_width](uint32_t width) {
         return width > target_width ? width - target_width : target_width - width;
     };
     for (uint32_t i = 1; i < levels.size(); ++i) {
         if (!levels[i].width || !levels[i].height)
             throw std::runtime_error("Invalid overview pyramid level");
-        if (distance(levels[i].width) < distance(levels[level_].width))
-            level_ = i;
+        if (distance(levels[i].width) < distance(levels[selected].width))
+            selected = i;
     }
+    return selected;
+}
+}
+
+uint32_t closest_pyramid_level(const std::vector<LevelSize>& levels, uint32_t target) {
+    if (levels.empty() || !target)
+        throw std::runtime_error("Invalid pyramid level target");
+    auto distance = [target](LevelSize level) {
+        if (!level.width || !level.height)
+            throw std::runtime_error("Invalid pyramid level dimensions");
+        uint32_t longest = std::max(level.width, level.height);
+        return longest > target ? longest - target : target - longest;
+    };
+    uint32_t selected = 0;
+    uint32_t best = distance(levels[0]);
+    for (uint32_t i = 1; i < levels.size(); ++i) {
+        uint32_t candidate = distance(levels[i]);
+        if (candidate < best) {
+            selected = i;
+            best = candidate;
+        }
+    }
+    return selected;
+}
+
+Overview::Overview(const std::vector<LevelSize>& levels, uint32_t target_width, uint32_t target_height)
+    : Overview(levels, target_width, target_height, overview_level(levels, target_width)) {}
+
+Overview::Overview(const std::vector<LevelSize>& levels, uint32_t target_width, uint32_t target_height,
+                   uint32_t level) {
+    if (levels.empty() || level >= levels.size() || !target_width || !target_height ||
+        !levels[0].width || !levels[0].height || !levels[level].width || !levels[level].height)
+        throw std::runtime_error("Invalid overview dimensions");
+    level_ = level;
     source_ = levels[level_];
     double aspect = static_cast<double>(levels[0].height) / levels[0].width;
     width_ = std::max(1u, static_cast<uint32_t>(std::floor(
@@ -75,6 +107,15 @@ bool Overview::step(Image& image, size_t max_regions) {
         changed = true;
     }
     return changed;
+}
+
+ImageThumbnail make_thumbnail(Image& image, uint32_t width, uint32_t height) {
+    const auto& levels = image.levels();
+    uint32_t selected = closest_pyramid_level(levels, 512);
+    Overview thumbnail(levels, width, height, selected);
+    while (!thumbnail.complete())
+        thumbnail.step(image, 1);
+    return {thumbnail.width(), thumbnail.height(), thumbnail.pixels(), levels[0], levels.size()};
 }
 
 OverviewViewport overview_viewport(double offset_x, double offset_y, double scale_x, double scale_y,

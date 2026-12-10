@@ -67,6 +67,22 @@ int main(int argc, char **argv) {
         }
         pixels = image->read(1, 1, 0, 1, 1);
         require(pixels[0] == 1 && pixels[2] == 10, "Incorrect Khufu directory index");
+        auto thumbnail = read_khufu_thumbnail(catalog, image_index, 20, 20);
+        require(thumbnail.width == 20 && thumbnail.height == 12 &&
+                thumbnail.pixels.size() == 20 * 12 * 4 && thumbnail.pixels[2] == 100,
+                "Thumbnail did not use the closest level including the base image");
+        auto tall_catalog = catalog;
+        tall_catalog.images[image_index].levels[0] = {1, 1024};
+        thumbnail = read_khufu_thumbnail(tall_catalog, image_index, 20, 20);
+        require(thumbnail.width == 1 && thumbnail.height == 20 && thumbnail.pixels[2] == 10,
+                "Thumbnail level selection did not account for height");
+        auto single_level = catalog;
+        single_level.images[image_index].levels.resize(1);
+        single_level.images[image_index].indices.resize(1);
+        thumbnail = read_khufu_thumbnail(single_level, image_index, 20, 20);
+        require(thumbnail.pixels[2] == 100, "Single-level thumbnail failed");
+        rejects([&] { read_khufu_thumbnail(catalog, image_index, 0, 20); },
+                "Invalid thumbnail dimensions accepted");
         rejects([&] { image->read(0, 4, 2, 2, 1); }, "Out-of-bounds region accepted");
         for (size_t i = 0; i < catalog.images.size(); ++i) {
             if (catalog.images[i].id != "pyramid")
@@ -90,6 +106,8 @@ int main(int argc, char **argv) {
         auto broken = load_khufu_catalog(url + "/broken");
         image = open_khufu_image(broken, image_index);
         rejects([&] { image->read(0, 0, 0, 1, 1); }, "Missing tile accepted");
+        rejects([&] { read_khufu_thumbnail(broken, image_index, 20, 20); },
+                "Thumbnail download failure was not reported");
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         status = 1;

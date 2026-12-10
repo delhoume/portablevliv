@@ -43,6 +43,12 @@ uint32_t sample(uint32_t value, uint32_t source, uint32_t target) {
 
 int main() {
     try {
+        require(closest_pyramid_level({{2048, 1024}, {1024, 512}, {512, 256}, {256, 128}}, 512) == 2,
+                "Thumbnail did not select the 512-pixel level");
+        require(closest_pyramid_level({{100, 1024}, {50, 480}, {25, 240}}, 512) == 1,
+                "Thumbnail level selection ignored the longest side");
+        require(closest_pyramid_level({{512, 300}}, 512) == 0,
+                "Thumbnail did not select a single base level");
         Fixture image({{10000, 5000}, {1001, 501}, {251, 126}, {20, 10}});
         Overview preview(image.levels(), 200, 200);
         require(preview.level() == 2 && preview.width() == 200 && preview.height() == 100,
@@ -85,6 +91,11 @@ int main() {
         view = overview_viewport(0, 0, 1, 1, 1000, 1000, {400, 200});
         require(view.visible && view.left == 0 && view.top == 0 &&
                 view.right == 1 && view.bottom == 1, "Full-image viewport was not clipped");
+        Fixture single({{8, 4}});
+        Overview single_preview(single.levels(), 4, 4, 0);
+        require(single_preview.level() == 0 && single_preview.width() == 4 &&
+                single_preview.height() == 2 && single_preview.step(single, 1) &&
+                single_preview.complete(), "Explicit base-level preview failed");
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

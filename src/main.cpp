@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -59,6 +60,14 @@ struct Texture {
     uint32_t width = 0, height = 0;
 };
 
+struct ThumbnailState {
+    Texture texture;
+    std::string error;
+    uint64_t last_used = 0;
+    LevelSize image_size{};
+    size_t level_count = 0;
+};
+
 struct Viewer {
     Plugins plugins;
     std::unique_ptr<Image> image;
@@ -79,13 +88,27 @@ struct Viewer {
     std::string status = "No image";
     std::string pending_path;
     std::unique_ptr<KhufuCatalog> khufu;
-    size_t khufu_selected = 0;
-    bool khufu_image_selected = false;
+    std::vector<LocalGalleryItem> folder_images;
+    std::filesystem::path folder_path;
+    bool folder_active = false;
+    bool gallery_open = false;
+    std::vector<ThumbnailState> thumbnails;
+    std::future<ImageThumbnail> thumbnail_job;
+    size_t thumbnail_index = 0;
+    uint64_t thumbnail_generation = 0, job_generation = 0, thumbnail_clock = 0;
     char path[4096] = {};
     double zoom = 1, offset_x = 0, offset_y = 0;
     bool fit = false;
 
-    ~Viewer() { clear_textures(); clear_overview(); }
+    ~Viewer() { clear_textures(); clear_overview(); clear_thumbnails(); }
+    void clear_thumbnails() {
+        for (auto& thumbnail : thumbnails) {
+            if (thumbnail.texture.id)
+                glDeleteTextures(1, &thumbnail.texture.id);
+        }
+        thumbnails.clear();
+        ++thumbnail_generation;
+    }
     void clear_overview() {
         if (overview_texture)
             glDeleteTextures(1, &overview_texture);
@@ -105,30 +128,55 @@ struct Viewer {
         tile_plan = {};
         next_memory_check = {};
     }
-    void open(const std::string& filename) {
+    void open(const std::string& filename, bool from_gallery = false) {
         try {
+            if (!is_http_url(filename) && std::filesystem::is_directory(std::filesystem::u8path(filename))) {
+                auto directory = std::filesystem::absolute(std::filesystem::u8path(filename)).lexically_normal();
+                if (directory != directory.root_path() && directory.filename().empty())
+                    directory = directory.parent_path();
+                auto entries = scan_image_directory(directory.u8string(), plugins);
+                std::vector<ThumbnailState> states(entries.size());
+                clear_thumbnails();
+                khufu.reset();
+                folder_images = std::move(entries);
+                folder_path = std::move(directory);
+                folder_active = true;
+                thumbnails = std::move(states);
+                gallery_open = true;
+                std::snprintf(path, sizeof(path), "%s", filename.c_str());
+                error.clear();
+                return;
+            }
             auto next = plugins.open(filename);
             if (!next) {
-                std::string ext = std::filesystem::u8path(filename).extension().u8string();
-                std::transform(ext.begin(), ext.end(), ext.begin(),
-                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
                 if (is_deepzoom_path(filename))
                     next = open_deepzoom_image(filename);
                 else if (is_http_url(filename)) {
                     auto catalog = std::make_unique<KhufuCatalog>(load_khufu_catalog(filename));
+                    std::vector<ThumbnailState> states(catalog->images.size());
+                    clear_thumbnails();
+                    folder_images.clear();
+                    folder_active = false;
                     khufu = std::move(catalog);
-                    khufu_image_selected = false;
+                    thumbnails = std::move(states);
+                    gallery_open = true;
                     std::snprintf(path, sizeof(path), "%s", filename.c_str());
                     error.clear();
                     return;
                 }
                 else
-                    next = ext == ".avi" ? open_avi_image(filename) : open_vips_image(filename);
+                    next = open_local_image(filename);
             }
             clear_textures();
             clear_overview();
             image = std::move(next);
-            khufu.reset();
+            if (!from_gallery) {
+                clear_thumbnails();
+                khufu.reset();
+                folder_images.clear();
+                folder_active = false;
+            }
+            gallery_open = false;
             std::snprintf(path, sizeof(path), "%s", filename.c_str());
             fit = true;
             error.clear();
@@ -142,8 +190,7 @@ struct Viewer {
             clear_textures();
             clear_overview();
             image = std::move(next);
-            khufu_selected = index;
-            khufu_image_selected = true;
+            gallery_open = false;
             fit = true;
             error.clear();
         } catch (const std::exception& e) {
@@ -152,7 +199,7 @@ struct Viewer {
     }
 };
 
-void browse_file(Viewer& viewer, GLFWwindow *window) {
+void browse_file(Viewer& viewer, GLFWwindow *window, bool folder) {
     if (NFD_Init() != NFD_OKAY) {
         const char *error = NFD_GetError();
         viewer.error = std::string("Cannot initialize file selector: ") +
@@ -163,13 +210,16 @@ void browse_file(Viewer& viewer, GLFWwindow *window) {
         ~DialogGuard() { NFD_Quit(); }
     } guard;
     nfdopendialogu8args_t args = {};
+    nfdpickfolderu8args_t folder_args = {};
 #if defined(_WIN32) || defined(__APPLE__)
     NFD_GetNativeWindowFromGLFWWindow(window, &args.parentWindow);
+    folder_args.parentWindow = args.parentWindow;
 #else
     (void)window;
 #endif
     nfdu8char_t *path = nullptr;
-    nfdresult_t result = NFD_OpenDialogU8_With(&path, &args);
+    nfdresult_t result = folder ? NFD_PickFolderU8_With(&path, &folder_args)
+                                : NFD_OpenDialogU8_With(&path, &args);
     if (result == NFD_OKAY) {
         std::unique_ptr<nfdu8char_t, decltype(&NFD_FreePathU8)> selected(path, &NFD_FreePathU8);
         viewer.open(selected.get());
@@ -468,6 +518,175 @@ void draw_view(Viewer& viewer) {
     draw_overview(viewer, draw, origin, available, size, scale_x, scale_y);
 }
 
+void install_thumbnail(Viewer& viewer, size_t index, const ImageThumbnail& thumbnail) {
+    size_t count = 0, oldest = viewer.thumbnails.size();
+    for (size_t i = 0; i < viewer.thumbnails.size(); ++i) {
+        if (viewer.thumbnails[i].texture.id) {
+            ++count;
+            if (oldest == viewer.thumbnails.size() ||
+                viewer.thumbnails[i].last_used < viewer.thumbnails[oldest].last_used)
+                oldest = i;
+        }
+    }
+    if (count >= 128) {
+        glDeleteTextures(1, &viewer.thumbnails[oldest].texture.id);
+        viewer.thumbnails[oldest].texture = {};
+    }
+    Texture texture;
+    texture.width = thumbnail.width;
+    texture.height = thumbnail.height;
+    glGenTextures(1, &texture.id);
+    if (!texture.id)
+        throw std::runtime_error("Cannot allocate thumbnail texture");
+    glBindTexture(GL_TEXTURE_2D, texture.id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture.width, texture.height, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, thumbnail.pixels.data());
+    GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        glDeleteTextures(1, &texture.id);
+        throw std::runtime_error("Cannot upload thumbnail texture: " + std::to_string(error));
+    }
+    auto& state = viewer.thumbnails[index];
+    state.texture = texture;
+    state.image_size = thumbnail.image_size;
+    state.level_count = thumbnail.level_count;
+}
+
+void finish_thumbnail(Viewer& viewer) {
+    if (!viewer.thumbnail_job.valid() ||
+        viewer.thumbnail_job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    const bool current = viewer.job_generation == viewer.thumbnail_generation &&
+                         viewer.thumbnail_index < viewer.thumbnails.size();
+    try {
+        auto thumbnail = viewer.thumbnail_job.get();
+        if (current)
+            install_thumbnail(viewer, viewer.thumbnail_index, thumbnail);
+    } catch (const std::exception& e) {
+        if (current)
+            viewer.thumbnails[viewer.thumbnail_index].error = e.what();
+        else
+            std::cerr << "Thumbnail from previous catalog: " << e.what() << '\n';
+    }
+}
+
+void draw_gallery(Viewer& viewer) {
+    finish_thumbnail(viewer);
+    const size_t count = viewer.khufu ? viewer.khufu->images.size() : viewer.folder_images.size();
+    if (!count) {
+        ImGui::TextUnformatted(viewer.khufu ? "Khufu server has no images."
+                                             : "Folder has no supported images or subfolders.");
+        return;
+    }
+    constexpr float card_width = 192.0f;
+    constexpr float preview_height = 144.0f;
+    bool requested = false;
+    ImGui::BeginChild("Image gallery", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    int columns = std::max(1, static_cast<int>(ImGui::GetContentRegionAvail().x / (card_width + 16)));
+    if (ImGui::BeginTable("Gallery items", columns, ImGuiTableFlags_SizingFixedFit)) {
+        for (int column = 0; column < columns; ++column)
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, card_width);
+        for (size_t i = 0; i < count; ++i) {
+            ImGui::TableNextColumn();
+            ImGui::PushID(static_cast<int>(i));
+            const KhufuImageInfo *info = viewer.khufu ? &viewer.khufu->images[i] : nullptr;
+            const LocalGalleryItem *item = viewer.khufu ? nullptr : &viewer.folder_images[i];
+            auto& state = viewer.thumbnails[i];
+            bool visible = ImGui::IsRectVisible(ImVec2(card_width, preview_height));
+            if (visible) {
+                state.last_used = ++viewer.thumbnail_clock;
+                if (!state.texture.id && state.error.empty() &&
+                    (!info || (info->error.empty() && info->tiled)) &&
+                    (!item || !item->directory) && !viewer.thumbnail_job.valid() && !requested) {
+                    try {
+                        requested = true;
+                        viewer.thumbnail_index = i;
+                        viewer.job_generation = viewer.thumbnail_generation;
+                        if (info) {
+                            KhufuCatalog request{viewer.khufu->base_url, {*info}};
+                            viewer.thumbnail_job = std::async(std::launch::async,
+                                [request = std::move(request)] {
+                                    return read_khufu_thumbnail(request, 0, 192, 144);
+                                });
+                        } else if (item->plugin) {
+                            auto image = viewer.plugins.open(item->path);
+                            if (!image)
+                                throw std::runtime_error("Plugin no longer accepts this image");
+                            install_thumbnail(viewer, i, make_thumbnail(*image, 192, 144));
+                        } else {
+                            viewer.thumbnail_job = std::async(std::launch::async,
+                                [path = item->path] {
+                                    auto image = open_local_image(path);
+                                    return make_thumbnail(*image, 192, 144);
+                                });
+                        }
+                    } catch (const std::exception& e) {
+                        state.error = e.what();
+                    }
+                }
+            }
+            ImVec2 start = ImGui::GetCursorScreenPos();
+            ImGui::InvisibleButton("thumbnail", ImVec2(card_width, preview_height));
+            bool clicked = ImGui::IsItemClicked();
+            ImDrawList *draw = ImGui::GetWindowDrawList();
+            draw->AddRectFilled(start, ImVec2(start.x + card_width, start.y + preview_height),
+                                IM_COL32(45, 45, 45, 255));
+            if (item && item->directory) {
+                draw->AddRectFilled(ImVec2(start.x + 42, start.y + 38),
+                                    ImVec2(start.x + 92, start.y + 60), IM_COL32(232, 179, 78, 255), 5);
+                draw->AddRectFilled(ImVec2(start.x + 42, start.y + 51),
+                                    ImVec2(start.x + 150, start.y + 112), IM_COL32(255, 202, 97, 255), 6);
+            } else if (state.texture.id) {
+                float x = start.x + (card_width - state.texture.width) / 2;
+                float y = start.y + (preview_height - state.texture.height) / 2;
+                draw->AddImage((ImTextureID)(intptr_t)state.texture.id, ImVec2(x, y),
+                               ImVec2(x + state.texture.width, y + state.texture.height));
+            } else {
+                const char *label = (info && (!info->error.empty() || !info->tiled)) || !state.error.empty()
+                    ? "Preview unavailable" : "Loading preview...";
+                draw->AddText(ImVec2(start.x + 8, start.y + 8), IM_COL32_WHITE, label);
+            }
+            if (clicked) {
+                if (info)
+                    viewer.open_khufu(i);
+                else if (item->directory)
+                    viewer.pending_path = item->path;
+                else
+                    viewer.open(item->path, true);
+            }
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + card_width);
+            std::string label = info ? info->id : std::filesystem::u8path(item->path).filename().u8string();
+            ImGui::TextWrapped("%s", label.c_str());
+            if (info) {
+                if (!info->levels.empty())
+                    ImGui::Text("%u x %u", info->levels[0].width, info->levels[0].height);
+                if (info->tiled)
+                    ImGui::Text("Tile: %u x %u", info->tile_width, info->tile_height);
+                else
+                    ImGui::TextUnformatted("Not tiled");
+                ImGui::Text("Levels: %zu", info->levels.size());
+                if (!info->error.empty())
+                    ImGui::TextWrapped("Invalid metadata: %s", info->error.c_str());
+            } else if (item->directory) {
+                ImGui::TextUnformatted("Folder");
+            } else if (state.level_count) {
+                ImGui::Text("%u x %u", state.image_size.width, state.image_size.height);
+                ImGui::Text("Levels: %zu", state.level_count);
+            }
+            if (!state.error.empty())
+                ImGui::TextWrapped("Preview: %s", state.error.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::EndChild();
+}
+
 void load_plugins(Viewer& viewer, const std::filesystem::path& directory) {
     for (const auto& error : viewer.plugins.load_directory(directory.u8string())) {
         if (!viewer.error.empty())
@@ -567,37 +786,33 @@ int main(int argc, char **argv) {
             ImGui::SetNextWindowSize(viewport->WorkSize);
             ImGui::Begin("Viewer", nullptr, ImGuiWindowFlags_NoDecoration |
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-            ImGui::SetNextItemWidth(-160);
+            ImGui::SetNextItemWidth(-260);
             bool enter = ImGui::InputText("##path", viewer.path, sizeof(viewer.path),
                                           ImGuiInputTextFlags_EnterReturnsTrue);
             ImGui::SameLine();
             if (ImGui::Button("Open"))
-                browse_file(viewer, window);
+                browse_file(viewer, window, false);
+            ImGui::SameLine();
+            if (ImGui::Button("Folder"))
+                browse_file(viewer, window, true);
             if (enter)
                 viewer.open(viewer.path);
             ImGui::SameLine();
             if (ImGui::Button("Fit"))
                 viewer.fit = true;
-            if (viewer.khufu) {
-                if (viewer.khufu->images.empty()) {
-                    ImGui::TextUnformatted("Khufu server has no images.");
-                } else {
-                    const char *selected = viewer.khufu_image_selected
-                        ? viewer.khufu->images[viewer.khufu_selected].id.c_str()
-                        : "Select an image";
-                    if (ImGui::BeginCombo("Khufu image", selected)) {
-                        for (size_t i = 0; i < viewer.khufu->images.size(); ++i) {
-                            const auto& info = viewer.khufu->images[i];
-                            ImGui::PushID(static_cast<int>(i));
-                            std::string label = info.id + (info.error.empty() ? "" : " (invalid metadata)");
-                            if (ImGui::Selectable(label.c_str(),
-                                                  viewer.khufu_image_selected && viewer.khufu_selected == i))
-                                viewer.open_khufu(i);
-                            ImGui::PopID();
-                        }
-                        ImGui::EndCombo();
-                    }
-                }
+            if ((viewer.khufu || viewer.folder_active) && !viewer.gallery_open) {
+                ImGui::SameLine();
+                if (ImGui::Button("Images"))
+                    viewer.gallery_open = true;
+            }
+            if (viewer.folder_active && viewer.gallery_open) {
+                ImGui::SameLine();
+                auto parent = viewer.folder_path.parent_path();
+                bool has_parent = !parent.empty() && parent != viewer.folder_path;
+                ImGui::BeginDisabled(!has_parent);
+                if (ImGui::Button("Up"))
+                    viewer.open(parent.u8string());
+                ImGui::EndDisabled();
             }
             if (!viewer.error.empty()) {
                 ImGui::TextWrapped("Error: %s", viewer.error.c_str());
@@ -605,8 +820,12 @@ int main(int argc, char **argv) {
                 if (ImGui::SmallButton("Dismiss"))
                     viewer.error.clear();
             }
-            draw_view(viewer);
-            ImGui::TextUnformatted(viewer.status.c_str());
+            if (viewer.gallery_open) {
+                draw_gallery(viewer);
+            } else {
+                draw_view(viewer);
+                ImGui::TextUnformatted(viewer.status.c_str());
+            }
             ImGui::End();
             ImGui::Render();
             int width, height;

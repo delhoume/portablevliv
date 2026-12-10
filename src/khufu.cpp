@@ -1,5 +1,6 @@
 #include "image.hpp"
 #include "http.hpp"
+#include "overview.hpp"
 
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -159,4 +160,10 @@ std::unique_ptr<Image> open_khufu_image(const KhufuCatalog& catalog, size_t inde
     if (!safe_id(info.id))
         throw std::runtime_error("Khufu server cannot reliably address this image ID; use letters, digits, '-', '_', '.', or '~': " + info.id);
     return std::make_unique<KhufuImage>(catalog.base_url, info);
+}
+
+ImageThumbnail read_khufu_thumbnail(const KhufuCatalog& catalog, size_t index,
+                                    uint32_t width, uint32_t height) {
+    auto image = open_khufu_image(catalog, index);
+    return make_thumbnail(*image, width, height);
 }

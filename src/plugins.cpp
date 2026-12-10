@@ -35,6 +35,14 @@ std::string plugin_error(const char *action, const char *error) {
     return std::string(action) + ": " + (*error ? error : "plugin did not provide an error");
 }
 
+bool accepts_path(const VlivPluginV1 *api, const std::string& path) {
+    char error[512] = {};
+    int accepted = api->accepts(path.c_str(), error, sizeof(error));
+    if (accepted < 0)
+        throw std::runtime_error(plugin_error("Checking plugin support", error));
+    return accepted != 0;
+}
+
 class PluginImage final : public Image {
 public:
     PluginImage(std::shared_ptr<Library> library, void *instance)
@@ -137,13 +145,18 @@ std::vector<std::string> Plugins::load_directory(const std::string& path) {
     return errors;
 }
 
+bool Plugins::accepts(const std::string& path) const {
+    for (const auto& library : impl_->libraries) {
+        if (accepts_path(library->api, path))
+            return true;
+    }
+    return false;
+}
+
 std::unique_ptr<Image> Plugins::open(const std::string& path) const {
     for (const auto& library : impl_->libraries) {
         char error[512] = {};
-        int accepted = library->api->accepts(path.c_str(), error, sizeof(error));
-        if (accepted < 0)
-            throw std::runtime_error(plugin_error("Checking plugin support", error));
-        if (accepted) {
+        if (accepts_path(library->api, path)) {
             void *instance = library->api->open(path.c_str(), error, sizeof(error));
             if (!instance)
                 throw std::runtime_error(plugin_error("Opening plugin image", error));

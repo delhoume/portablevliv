@@ -7,9 +7,13 @@
 #include <cstdint>
 #include <vector>
 
+uint32_t closest_pyramid_level(const std::vector<LevelSize>& levels, uint32_t target);
+
 class Overview {
 public:
     Overview(const std::vector<LevelSize>& levels, uint32_t target_width, uint32_t target_height);
+    Overview(const std::vector<LevelSize>& levels, uint32_t target_width, uint32_t target_height,
+             uint32_t level);
     bool step(Image& image, size_t max_regions);
     bool complete() const { return next_y_ == height_; }
     uint32_t level() const { return level_; }
@@ -22,6 +26,8 @@ private:
     LevelSize source_{};
     std::vector<uint8_t> pixels_;
 };
+
+ImageThumbnail make_thumbnail(Image& image, uint32_t width, uint32_t height);
 
 struct OverviewViewport {
     double left, top, right, bottom;
