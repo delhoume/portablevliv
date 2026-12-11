@@ -29,6 +29,7 @@
 #endif
 
 #include <algorithm>
+#include <fstream>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -55,6 +56,25 @@ constexpr uint32_t tile_size = 1024;
 using TileKey = std::tuple<uint32_t, uint32_t, uint32_t>;
 using ViewKey = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
 
+std::filesystem::path recent_file() {
+    const char *home = std::getenv("HOME");
+#if defined(_WIN32)
+    const char *appdata = std::getenv("APPDATA");
+    if (appdata)
+        return std::filesystem::path(appdata) / "vliv" / "recent.txt";
+#elif defined(__APPLE__)
+    if (home)
+        return std::filesystem::path(home) / "Library" / "Application Support" / "vliv" / "recent.txt";
+#else
+    const char *config = std::getenv("XDG_CONFIG_HOME");
+    if (config && *config)
+        return std::filesystem::path(config) / "vliv" / "recent.txt";
+    if (home)
+        return std::filesystem::path(home) / ".config" / "vliv" / "recent.txt";
+#endif
+    return {};
+}
+
 struct Texture {
     GLuint id = 0;
     uint32_t width = 0, height = 0;
@@ -66,7 +86,38 @@ struct ThumbnailState {
     uint64_t last_used = 0;
     LevelSize image_size{};
     size_t level_count = 0;
+    bool too_large = false;
+    bool size_checked = false;
+    std::string filename;
+    uint32_t bits_per_sample = 0, samples_per_pixel = 0;
+    uint64_t file_size = 0;
 };
+
+std::string format_bytes(uint64_t bytes) {
+    static const char *units[] = {"B", "KB", "MB", "GB", "TB"};
+    double value = static_cast<double>(bytes);
+    int unit = 0;
+    while (value >= 1024 && unit < 4) {
+        value /= 1024;
+        ++unit;
+    }
+    char text[32];
+    std::snprintf(text, sizeof(text), unit ? "%.1f %s" : "%.0f %s", value, units[unit]);
+    return text;
+}
+
+std::string format_pixels(LevelSize size) {
+    static const char *units[] = {"pixels", "kilopixels", "megapixels", "gigapixels", "terapixels"};
+    double value = static_cast<double>(size.width) * size.height;
+    int unit = 0;
+    while (value >= 1000 && unit < 4) {
+        value /= 1000;
+        ++unit;
+    }
+    char text[48];
+    std::snprintf(text, sizeof(text), unit ? "%.1f %s" : "%.0f %s", value, units[unit]);
+    return text;
+}
 
 struct Viewer {
     Plugins plugins;
@@ -99,6 +150,11 @@ struct Viewer {
     char path[4096] = {};
     double zoom = 1, offset_x = 0, offset_y = 0;
     bool fit = false;
+    double zoom_request = 1;
+    std::vector<std::string> recent;
+    size_t recent_index = 0;
+    bool recent_open = false;
+    bool up_card = false;
 
     ~Viewer() { clear_textures(); clear_overview(); clear_thumbnails(); }
     void clear_thumbnails() {
@@ -135,16 +191,23 @@ struct Viewer {
                 if (directory != directory.root_path() && directory.filename().empty())
                     directory = directory.parent_path();
                 auto entries = scan_image_directory(directory.u8string(), plugins);
+                auto parent = directory.parent_path();
+                const bool has_parent = !parent.empty() && parent != directory;
+                if (has_parent)
+                    entries.insert(entries.begin(), {parent.u8string(), false, true});
                 std::vector<ThumbnailState> states(entries.size());
                 clear_thumbnails();
                 khufu.reset();
                 folder_images = std::move(entries);
                 folder_path = std::move(directory);
+                up_card = has_parent;
                 folder_active = true;
+                recent_open = false;
                 thumbnails = std::move(states);
                 gallery_open = true;
                 std::snprintf(path, sizeof(path), "%s", filename.c_str());
                 error.clear();
+                record_recent(filename);
                 return;
             }
             auto next = plugins.open(filename);
@@ -157,11 +220,14 @@ struct Viewer {
                     clear_thumbnails();
                     folder_images.clear();
                     folder_active = false;
+                    up_card = false;
                     khufu = std::move(catalog);
+                    recent_open = false;
                     thumbnails = std::move(states);
                     gallery_open = true;
                     std::snprintf(path, sizeof(path), "%s", filename.c_str());
                     error.clear();
+                    record_recent(filename);
                     return;
                 }
                 else
@@ -170,19 +236,73 @@ struct Viewer {
             clear_textures();
             clear_overview();
             image = std::move(next);
-            if (!from_gallery) {
+            if (!from_gallery || recent_open) {
                 clear_thumbnails();
                 khufu.reset();
                 folder_images.clear();
                 folder_active = false;
+                up_card = false;
             }
+            recent_open = false;
             gallery_open = false;
             std::snprintf(path, sizeof(path), "%s", filename.c_str());
             fit = true;
             error.clear();
+            record_recent(filename);
         } catch (const std::exception& e) {
             error = e.what();
         }
+    }
+    void load_recent() {
+        auto file = recent_file();
+        if (file.empty())
+            return;
+        std::ifstream in(file);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && std::find(recent.begin(), recent.end(), line) == recent.end())
+                recent.push_back(line);
+        }
+        if (recent.size() > 50)
+            recent.erase(recent.begin(), recent.end() - 50);
+        recent_index = recent.empty() ? 0 : recent.size() - 1;
+    }
+    void save_recent() const {
+        auto file = recent_file();
+        if (file.empty())
+            return;
+        std::error_code ec;
+        std::filesystem::create_directories(file.parent_path(), ec);
+        std::ofstream out(file, std::ios::trunc);
+        for (const auto& entry : recent)
+            out << entry << '\n';
+    }
+    void record_recent(const std::string& source) {
+        auto found = std::find(recent.begin(), recent.end(), source);
+        if (found != recent.end()) {
+            recent_index = static_cast<size_t>(found - recent.begin());
+            return;
+        }
+        recent.push_back(source);
+        if (recent.size() > 50)
+            recent.erase(recent.begin());
+        recent_index = recent.size() - 1;
+        save_recent();
+    }
+    void show_recent() {
+        std::vector<LocalGalleryItem> items;
+        for (auto it = recent.rbegin(); it != recent.rend(); ++it) {
+            bool directory = is_http_url(*it) ||
+                             std::filesystem::is_directory(std::filesystem::u8path(*it));
+            items.push_back({*it, !directory && plugins.accepts(*it), directory});
+        }
+        clear_thumbnails();
+        khufu.reset();
+        folder_active = false;
+        folder_images = std::move(items);
+        thumbnails.assign(folder_images.size(), ThumbnailState{});
+        recent_open = true;
+        gallery_open = true;
     }
     void open_khufu(size_t index) {
         try {
@@ -367,6 +487,14 @@ void draw_view(Viewer& viewer) {
         viewer.offset_x = x - (x - viewer.offset_x) * viewer.zoom / old;
         viewer.offset_y = y - (y - viewer.offset_y) * viewer.zoom / old;
     }
+    if (viewer.zoom_request != 1) {
+        double old = viewer.zoom;
+        viewer.zoom = std::clamp(old * viewer.zoom_request, fit_zoom, std::max(64.0, fit_zoom));
+        double x = available.x / 2, y = available.y / 2;
+        viewer.offset_x = x - (x - viewer.offset_x) * viewer.zoom / old;
+        viewer.offset_y = y - (y - viewer.offset_y) * viewer.zoom / old;
+        viewer.zoom_request = 1;
+    }
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         viewer.offset_x += io.MouseDelta.x;
         viewer.offset_y += io.MouseDelta.y;
@@ -519,6 +647,15 @@ void draw_view(Viewer& viewer) {
 }
 
 void install_thumbnail(Viewer& viewer, size_t index, const ImageThumbnail& thumbnail) {
+    if (thumbnail.has_details && viewer.khufu && index < viewer.khufu->images.size())
+        viewer.khufu->images[index] = thumbnail.details;
+    if (thumbnail.pixels.empty()) {
+        auto& state = viewer.thumbnails[index];
+        state.too_large = true;
+        state.image_size = thumbnail.image_size;
+        state.level_count = thumbnail.level_count;
+        return;
+    }
     size_t count = 0, oldest = viewer.thumbnails.size();
     for (size_t i = 0; i < viewer.thumbnails.size(); ++i) {
         if (viewer.thumbnails[i].texture.id) {
@@ -554,6 +691,9 @@ void install_thumbnail(Viewer& viewer, size_t index, const ImageThumbnail& thumb
     state.texture = texture;
     state.image_size = thumbnail.image_size;
     state.level_count = thumbnail.level_count;
+    state.filename = thumbnail.filename;
+    state.bits_per_sample = thumbnail.bits_per_sample;
+    state.samples_per_pixel = thumbnail.samples_per_pixel;
 }
 
 void finish_thumbnail(Viewer& viewer) {
@@ -568,7 +708,10 @@ void finish_thumbnail(Viewer& viewer) {
             install_thumbnail(viewer, viewer.thumbnail_index, thumbnail);
     } catch (const std::exception& e) {
         if (current)
+        {
             viewer.thumbnails[viewer.thumbnail_index].error = e.what();
+            std::cerr << "Thumbnail failed: " << e.what() << '\n';
+        }
         else
             std::cerr << "Thumbnail from previous catalog: " << e.what() << '\n';
     }
@@ -579,7 +722,8 @@ void draw_gallery(Viewer& viewer) {
     const size_t count = viewer.khufu ? viewer.khufu->images.size() : viewer.folder_images.size();
     if (!count) {
         ImGui::TextUnformatted(viewer.khufu ? "Khufu server has no images."
-                                             : "Folder has no supported images or subfolders.");
+                               : viewer.recent_open ? "No recently opened sources."
+                               : "Folder has no supported images or subfolders.");
         return;
     }
     constexpr float card_width = 192.0f;
@@ -595,12 +739,20 @@ void draw_gallery(Viewer& viewer) {
             ImGui::PushID(static_cast<int>(i));
             const KhufuImageInfo *info = viewer.khufu ? &viewer.khufu->images[i] : nullptr;
             const LocalGalleryItem *item = viewer.khufu ? nullptr : &viewer.folder_images[i];
+            const bool up = item && i == 0 && viewer.up_card && viewer.folder_active;
             auto& state = viewer.thumbnails[i];
             bool visible = ImGui::IsRectVisible(ImVec2(card_width, preview_height));
             if (visible) {
                 state.last_used = ++viewer.thumbnail_clock;
-                if (!state.texture.id && state.error.empty() &&
-                    (!info || (info->error.empty() && info->tiled)) &&
+                if (!state.size_checked && item && !item->directory) {
+                    state.size_checked = true;
+                    std::error_code ec;
+                    auto bytes = std::filesystem::file_size(std::filesystem::u8path(item->path), ec);
+                    if (!ec)
+                        state.file_size = bytes;
+                }
+                if (!state.texture.id && !state.too_large && state.error.empty() &&
+                    (!info || (info->error.empty() && (info->tiled || info->needs_details))) &&
                     (!item || !item->directory) && !viewer.thumbnail_job.valid() && !requested) {
                     try {
                         requested = true;
@@ -626,6 +778,7 @@ void draw_gallery(Viewer& viewer) {
                         }
                     } catch (const std::exception& e) {
                         state.error = e.what();
+                        std::cerr << "Thumbnail failed: " << e.what() << '\n';
                     }
                 }
             }
@@ -635,50 +788,89 @@ void draw_gallery(Viewer& viewer) {
             ImDrawList *draw = ImGui::GetWindowDrawList();
             draw->AddRectFilled(start, ImVec2(start.x + card_width, start.y + preview_height),
                                 IM_COL32(45, 45, 45, 255));
-            if (item && item->directory) {
+            if (item && is_http_url(item->path)) {
+                ImVec2 c(start.x + card_width / 2, start.y + preview_height / 2);
+                ImU32 blue = IM_COL32(90, 170, 240, 255);
+                draw->AddCircle(c, 44, blue, 0, 3);
+                draw->AddEllipse(c, ImVec2(18, 44), blue, 0, 0, 2);
+                draw->AddLine(ImVec2(c.x - 44, c.y), ImVec2(c.x + 44, c.y), blue, 2);
+                draw->AddLine(ImVec2(c.x, c.y - 44), ImVec2(c.x, c.y + 44), blue, 2);
+                draw->AddLine(ImVec2(c.x - 38, c.y - 22), ImVec2(c.x + 38, c.y - 22), blue, 2);
+                draw->AddLine(ImVec2(c.x - 38, c.y + 22), ImVec2(c.x + 38, c.y + 22), blue, 2);
+            } else if (item && item->directory) {
                 draw->AddRectFilled(ImVec2(start.x + 42, start.y + 38),
                                     ImVec2(start.x + 92, start.y + 60), IM_COL32(232, 179, 78, 255), 5);
                 draw->AddRectFilled(ImVec2(start.x + 42, start.y + 51),
                                     ImVec2(start.x + 150, start.y + 112), IM_COL32(255, 202, 97, 255), 6);
+                if (up) {
+                    ImU32 arrow = IM_COL32(60, 45, 20, 255);
+                    draw->AddTriangleFilled(ImVec2(start.x + 96, start.y + 60), ImVec2(start.x + 74, start.y + 84),
+                                            ImVec2(start.x + 118, start.y + 84), arrow);
+                    draw->AddRectFilled(ImVec2(start.x + 89, start.y + 82), ImVec2(start.x + 103, start.y + 104), arrow);
+                }
             } else if (state.texture.id) {
                 float x = start.x + (card_width - state.texture.width) / 2;
                 float y = start.y + (preview_height - state.texture.height) / 2;
                 draw->AddImage((ImTextureID)(intptr_t)state.texture.id, ImVec2(x, y),
                                ImVec2(x + state.texture.width, y + state.texture.height));
             } else {
-                const char *label = (info && (!info->error.empty() || !info->tiled)) || !state.error.empty()
+                const char *label = state.too_large ? "Too large for preview" :
+                    (info && (!info->error.empty() || (!info->tiled && !info->needs_details))) || !state.error.empty()
                     ? "Preview unavailable" : "Loading preview...";
                 draw->AddText(ImVec2(start.x + 8, start.y + 8), IM_COL32_WHITE, label);
             }
             if (clicked) {
                 if (info)
                     viewer.open_khufu(i);
-                else if (item->directory)
+                else if (item->directory || viewer.recent_open)
                     viewer.pending_path = item->path;
                 else
                     viewer.open(item->path, true);
             }
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + card_width);
-            std::string label = info ? info->id : std::filesystem::u8path(item->path).filename().u8string();
+            std::string label = info ? info->id : is_http_url(item->path) ? item->path
+                                                                 : std::filesystem::u8path(item->path).filename().u8string();
+            if (label.empty())
+                label = item->path;
+            if (up)
+                label = "Up";
             ImGui::TextWrapped("%s", label.c_str());
             if (info) {
                 if (!info->levels.empty())
+                {
                     ImGui::Text("%u x %u", info->levels[0].width, info->levels[0].height);
-                if (info->tiled)
-                    ImGui::Text("Tile: %u x %u", info->tile_width, info->tile_height);
+                    ImGui::TextUnformatted(format_pixels(info->levels[0]).c_str());
+                }
+                if (info->needs_details)
+                    ImGui::TextUnformatted("Loading info...");
+                else if (info->tiled)
+                    ImGui::Text("%ux%u tiles", info->tile_width, info->tile_height);
                 else
                     ImGui::TextUnformatted("Not tiled");
-                ImGui::Text("Levels: %zu", info->levels.size());
+                if (!info->needs_details)
+                {
+                    if (info->levels.size() > 1)
+                        ImGui::Text("%zu Levels", info->levels.size());
+                    else
+                        ImGui::TextUnformatted("No levels");
+                }
+                if (state.bits_per_sample && state.samples_per_pixel)
+                    ImGui::Text("%u bits x %u channels", state.bits_per_sample, state.samples_per_pixel);
                 if (!info->error.empty())
                     ImGui::TextWrapped("Invalid metadata: %s", info->error.c_str());
             } else if (item->directory) {
-                ImGui::TextUnformatted("Folder");
+                ImGui::TextUnformatted(up ? "Parent folder"
+                                       : is_http_url(item->path) ? "Khufu server" : "Folder");
             } else if (state.level_count) {
                 ImGui::Text("%u x %u", state.image_size.width, state.image_size.height);
-                ImGui::Text("Levels: %zu", state.level_count);
+                ImGui::TextUnformatted(format_pixels(state.image_size).c_str());
+                if (state.level_count > 1)
+                    ImGui::Text("%zu Levels", state.level_count);
+                else
+                    ImGui::TextUnformatted("No levels");
             }
-            if (!state.error.empty())
-                ImGui::TextWrapped("Preview: %s", state.error.c_str());
+            if (state.file_size)
+                ImGui::TextUnformatted(format_bytes(state.file_size).c_str());
             ImGui::PopTextWrapPos();
             ImGui::PopID();
         }
@@ -694,6 +886,90 @@ void load_plugins(Viewer& viewer, const std::filesystem::path& directory) {
         viewer.error += error;
     }
 }
+}
+
+enum class ToolIcon { ZoomOut, Fit, ZoomIn, Open, Folder, Previous, Next, Recent, Images };
+
+float toolbar_button_width(const char *text) {
+    return ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetFontSize() + 4 + ImGui::CalcTextSize(text).x;
+}
+
+bool toolbar_button(const char *text, ToolIcon icon) {
+    const float size = ImGui::GetFontSize();
+    const ImVec2 pad = ImGui::GetStyle().FramePadding;
+    ImVec2 text_size = ImGui::CalcTextSize(text);
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImVec2 button(pad.x * 2 + size + 4 + text_size.x, pad.y * 2 + size);
+    ImGui::PushID(text);
+    bool clicked = ImGui::Button("##tool", button);
+    ImGui::PopID();
+    ImDrawList *draw = ImGui::GetWindowDrawList();
+    ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    ImVec2 a(pos.x + pad.x, pos.y + pad.y), b(a.x + size, a.y + size);
+    ImVec2 c((a.x + b.x) / 2, (a.y + b.y) / 2);
+    const float t = 1.5f;
+    switch (icon) {
+    case ToolIcon::ZoomOut:
+    case ToolIcon::ZoomIn: {
+        ImVec2 lens(c.x - size * 0.1f, c.y - size * 0.1f);
+        draw->AddCircle(lens, size * 0.35f, color, 0, t);
+        draw->AddLine(ImVec2(lens.x + size * 0.25f, lens.y + size * 0.25f), ImVec2(b.x, b.y), color, t + 0.5f);
+        draw->AddLine(ImVec2(lens.x - size * 0.2f, lens.y), ImVec2(lens.x + size * 0.2f, lens.y), color, t);
+        if (icon == ToolIcon::ZoomIn)
+            draw->AddLine(ImVec2(lens.x, lens.y - size * 0.2f), ImVec2(lens.x, lens.y + size * 0.2f), color, t);
+        break;
+    }
+    case ToolIcon::Fit: {
+        float k = size * 0.35f;
+        draw->AddLine(ImVec2(a.x, a.y + k), a, color, t);
+        draw->AddLine(a, ImVec2(a.x + k, a.y), color, t);
+        draw->AddLine(ImVec2(b.x - k, a.y), ImVec2(b.x, a.y), color, t);
+        draw->AddLine(ImVec2(b.x, a.y), ImVec2(b.x, a.y + k), color, t);
+        draw->AddLine(ImVec2(a.x, b.y - k), ImVec2(a.x, b.y), color, t);
+        draw->AddLine(ImVec2(a.x, b.y), ImVec2(a.x + k, b.y), color, t);
+        draw->AddLine(ImVec2(b.x - k, b.y), b, color, t);
+        draw->AddLine(b, ImVec2(b.x, b.y - k), color, t);
+        break;
+    }
+    case ToolIcon::Open:
+        draw->AddRect(ImVec2(a.x + size * 0.15f, a.y), ImVec2(b.x - size * 0.15f, b.y), color, 1.0f, 0, t);
+        draw->AddLine(ImVec2(a.x + size * 0.3f, a.y + size * 0.4f), ImVec2(b.x - size * 0.3f, a.y + size * 0.4f), color);
+        draw->AddLine(ImVec2(a.x + size * 0.3f, a.y + size * 0.65f), ImVec2(b.x - size * 0.3f, a.y + size * 0.65f), color);
+        break;
+    case ToolIcon::Folder:
+        draw->AddRectFilled(ImVec2(a.x, a.y + size * 0.15f), ImVec2(a.x + size * 0.45f, a.y + size * 0.4f), color);
+        draw->AddRectFilled(ImVec2(a.x, a.y + size * 0.3f), ImVec2(b.x, b.y - size * 0.1f), color);
+        break;
+    case ToolIcon::Previous:
+        draw->AddTriangleFilled(ImVec2(a.x, c.y), ImVec2(b.x, a.y), ImVec2(b.x, b.y), color);
+        break;
+    case ToolIcon::Next:
+        draw->AddTriangleFilled(ImVec2(b.x, c.y), ImVec2(a.x, a.y), ImVec2(a.x, b.y), color);
+        break;
+    case ToolIcon::Recent:
+        draw->AddCircle(c, size * 0.5f, color, 0, t);
+        draw->AddLine(c, ImVec2(c.x, c.y - size * 0.33f), color, t);
+        draw->AddLine(c, ImVec2(c.x + size * 0.25f, c.y), color, t);
+        break;
+    case ToolIcon::Images:
+        for (int i = 0; i < 4; ++i) {
+            ImVec2 p(a.x + (i % 2) * size * 0.55f, a.y + (i / 2) * size * 0.55f);
+            draw->AddRectFilled(p, ImVec2(p.x + size * 0.45f, p.y + size * 0.45f), color);
+        }
+        break;
+    }
+    draw->AddText(ImVec2(b.x + 4, pos.y + pad.y), color, text);
+    return clicked;
+}
+
+void toolbar_separator() {
+    ImGui::SameLine();
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    float height = ImGui::GetFrameHeight();
+    ImGui::Dummy(ImVec2(9, height));
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(pos.x + 4, pos.y + 2), ImVec2(pos.x + 4, pos.y + height - 2),
+                                        ImGui::GetColorU32(ImGuiCol_Separator));
+    ImGui::SameLine();
 }
 
 int main(int argc, char **argv) {
@@ -759,6 +1035,7 @@ int main(int argc, char **argv) {
         glfwSetWindowUserPointer(window, &viewer);
         glfwSetDropCallback(window, drop_callback);
         try {
+            viewer.load_recent();
             load_plugins(viewer, std::filesystem::current_path() / "plugins");
             std::string plugin_errors = viewer.error;
             if (argc > 1) {
@@ -768,6 +1045,8 @@ int main(int argc, char **argv) {
                         plugin_errors += "\n" + viewer.error;
                     viewer.error = plugin_errors;
                 }
+            } else {
+                viewer.show_recent();
             }
         } catch (const std::exception& e) {
             viewer.error = e.what();
@@ -786,33 +1065,49 @@ int main(int argc, char **argv) {
             ImGui::SetNextWindowSize(viewport->WorkSize);
             ImGui::Begin("Viewer", nullptr, ImGuiWindowFlags_NoDecoration |
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-            ImGui::SetNextItemWidth(-260);
-            bool enter = ImGui::InputText("##path", viewer.path, sizeof(viewer.path),
-                                          ImGuiInputTextFlags_EnterReturnsTrue);
-            ImGui::SameLine();
-            if (ImGui::Button("Open"))
+            if (toolbar_button("Open File", ToolIcon::Open))
                 browse_file(viewer, window, false);
             ImGui::SameLine();
-            if (ImGui::Button("Folder"))
+            if (toolbar_button("Open Folder", ToolIcon::Folder))
                 browse_file(viewer, window, true);
-            if (enter)
-                viewer.open(viewer.path);
             ImGui::SameLine();
-            if (ImGui::Button("Fit"))
+            ImGui::BeginDisabled(viewer.recent.empty() || viewer.recent_index == 0);
+            if (toolbar_button("Previous", ToolIcon::Previous))
+                viewer.open(viewer.recent[viewer.recent_index - 1]);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(viewer.recent.empty() || viewer.recent_index + 1 >= viewer.recent.size());
+            if (toolbar_button("Next", ToolIcon::Next))
+                viewer.open(viewer.recent[viewer.recent_index + 1]);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (toolbar_button("Recent", ToolIcon::Recent)) {
+                if (viewer.recent_open && viewer.image)
+                    viewer.gallery_open = false;
+                else
+                    viewer.show_recent();
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::InputText("##path", viewer.path, sizeof(viewer.path),
+                                 ImGuiInputTextFlags_EnterReturnsTrue))
+                viewer.open(viewer.path);
+            ImGui::Dummy(ImVec2(0, 0));
+            const bool can_zoom = viewer.image && !viewer.gallery_open;
+            ImGui::BeginDisabled(!can_zoom);
+            if (toolbar_button("Zoom Out", ToolIcon::ZoomOut))
+                viewer.zoom_request = 1 / 1.5;
+            ImGui::SameLine();
+            if (toolbar_button("Fit", ToolIcon::Fit))
                 viewer.fit = true;
+            ImGui::SameLine();
+            if (toolbar_button("Zoom In", ToolIcon::ZoomIn))
+                viewer.zoom_request = 1.5;
+            ImGui::EndDisabled();
             if ((viewer.khufu || viewer.folder_active) && !viewer.gallery_open) {
                 ImGui::SameLine();
-                if (ImGui::Button("Images"))
+                if (toolbar_button("Images", ToolIcon::Images))
                     viewer.gallery_open = true;
-            }
-            if (viewer.folder_active && viewer.gallery_open) {
-                ImGui::SameLine();
-                auto parent = viewer.folder_path.parent_path();
-                bool has_parent = !parent.empty() && parent != viewer.folder_path;
-                ImGui::BeginDisabled(!has_parent);
-                if (ImGui::Button("Up"))
-                    viewer.open(parent.u8string());
-                ImGui::EndDisabled();
             }
             if (!viewer.error.empty()) {
                 ImGui::TextWrapped("Error: %s", viewer.error.c_str());

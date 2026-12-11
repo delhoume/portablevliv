@@ -71,6 +71,15 @@ int main(int argc, char **argv) {
         require(thumbnail.width == 20 && thumbnail.height == 12 &&
                 thumbnail.pixels.size() == 20 * 12 * 4 && thumbnail.pixels[2] == 100,
                 "Thumbnail did not use the closest level including the base image");
+        require(thumbnail.filename == "./pearl.tif" && thumbnail.bits_per_sample == 8 &&
+                thumbnail.samples_per_pixel == 3, "Khufu image info was not read");
+        auto simple = load_khufu_catalog(url + "/simple/info");
+        require(simple.images.size() == 1 && simple.images[0].needs_details && simple.images[0].error.empty(),
+                "Simple Khufu catalog should defer to /info/<id>");
+        auto simple_thumbnail = read_khufu_thumbnail(simple, 0, 20, 20);
+        require(simple_thumbnail.has_details && simple_thumbnail.details.tiled &&
+                simple_thumbnail.details.levels.size() == 2, "Khufu thumbnail did not use /info/<id>");
+        require(open_khufu_image(simple, 0)->levels().size() == 2, "Cannot open Khufu image from /info/<id>");
         auto tall_catalog = catalog;
         tall_catalog.images[image_index].levels[0] = {1, 1024};
         thumbnail = read_khufu_thumbnail(tall_catalog, image_index, 20, 20);

@@ -42,6 +42,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = None
         if self.path in ("/base/info", "/broken/info", "/cropped/info", "/wrong/info"):
             body = json.dumps(catalog).encode()
+        elif self.path == "/base/info/pyramid":
+            body = json.dumps({**image, "filename": "./pearl.tif", "bitspersample": 8,
+                               "samplesperpixel": 3}).encode()
+        elif self.path == "/simple/info":
+            body = json.dumps(["pyramid"]).encode()
+        elif self.path == "/simple/info/pyramid":
+            body = json.dumps(image).encode()
         elif self.path == "/empty/info":
             body = b"null"
         elif self.path == "/invalid/info":
@@ -50,7 +57,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.dumps({"bad": {**image, "levels": [levels[0], levels[0]]}}).encode()
         elif self.path == "/oversized/info":
             body = b" " * (1024 * 1024 + 1)
-        elif len(path) == 7 and path[1] in ("base", "cropped", "wrong") and path[2:4] == ["tile", "pyramid"]:
+        elif len(path) == 7 and path[1] in ("base", "cropped", "wrong", "simple") and path[2:4] == ["tile", "pyramid"]:
             level, col, row = int(path[4]), int(path[5]), int(path[6][:-4])
             body = tile(level, col, row, cropped=path[1] == "cropped", wrong=path[1] == "wrong")
         if body is None:

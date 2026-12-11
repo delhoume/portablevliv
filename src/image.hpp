@@ -51,6 +51,7 @@ struct KhufuImageInfo {
     std::vector<LevelSize> levels;
     std::vector<uint32_t> indices;
     std::string error;
+    bool needs_details = false;
 };
 
 struct KhufuCatalog {
@@ -63,6 +64,10 @@ struct ImageThumbnail {
     std::vector<uint8_t> pixels;
     LevelSize image_size;
     size_t level_count;
+    std::string filename;
+    uint32_t bits_per_sample = 0, samples_per_pixel = 0;
+    bool has_details = false;
+    KhufuImageInfo details{};
 };
 
 struct LocalGalleryItem {
@@ -73,6 +78,7 @@ struct LocalGalleryItem {
 
 std::vector<LocalGalleryItem> scan_image_directory(const std::string& path, const Plugins& plugins);
 KhufuCatalog load_khufu_catalog(const std::string& server);
+KhufuImageInfo load_khufu_image_details(const std::string& base_url, const std::string& id);
 std::unique_ptr<Image> open_khufu_image(const KhufuCatalog& catalog, size_t index);
 ImageThumbnail read_khufu_thumbnail(const KhufuCatalog& catalog, size_t index,
                                     uint32_t width, uint32_t height);

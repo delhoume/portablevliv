@@ -111,6 +111,10 @@ bool Overview::step(Image& image, size_t max_regions) {
 
 ImageThumbnail make_thumbnail(Image& image, uint32_t width, uint32_t height) {
     const auto& levels = image.levels();
+    constexpr uint64_t max_flat_pixels = 10000ull * 10000ull;
+    if (levels.size() < 2 &&
+        static_cast<uint64_t>(levels[0].width) * levels[0].height >= max_flat_pixels)
+        return {0, 0, {}, levels[0], levels.size()};
     uint32_t selected = closest_pyramid_level(levels, 512);
     Overview thumbnail(levels, width, height, selected);
     while (!thumbnail.complete())
