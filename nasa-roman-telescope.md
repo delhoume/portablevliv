@@ -17,7 +17,7 @@ This viewer allows to view interactively and locally the latest massive images f
 
    <img width="1312" height="940" alt="image" src="https://github.com/user-attachments/assets/5dead527-211a-4337-8a0c-00ccb68b4f88" />
 
-6) do the same for  https://science.nasa.gov/asset/roman/galactic-center/m and other images
+6) do the same for  https://science.nasa.gov/asset/roman/galactic-center and other images
 
 
 <img width="909" height="372" alt="image" src="https://github.com/user-attachments/assets/71b0f4d7-86e7-4822-b985-228cc9d365ad" />
