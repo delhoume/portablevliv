@@ -1,4 +1,4 @@
-This viewer allows to vie interactively and locally the latest massive images from Nasa's Roman Telescope
+This viewer allows to view interactively and locally the latest massive images from Nasa's Roman Telescope
 
 1) Download the largest TIFFs (print size - several gigabytes) from
     https://science.nasa.gov/asset/roman/orion-nebula/
@@ -7,4 +7,12 @@ This viewer allows to vie interactively and locally the latest massive images fr
     https://www.libvips.org/install.html
 
 3) open a terminal or command-prompt in the folder where you downloaded the TIFF and type:
-    
+   ```
+    vips --vips-progress tiffsave Full-Res-For-Print.tif orion_nebula.tif --Q 80 --compression jpeg --tile --pyramid --tile-width 512 --tile-height 512
+    ```
+4) Download, install or unzip portable-vliv from https://github.com/delhoume/portablevliv/releases
+
+5) run it
+    <img width="1312" height="940" alt="image" src="https://github.com/user-attachments/assets/8499452d-e7b3-4382-9ce7-f12c8abdb744" />
+
+   <img width="1312" height="940" alt="image" src="https://github.com/user-attachments/assets/5dead527-211a-4337-8a0c-00ccb68b4f88" />
