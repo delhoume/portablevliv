@@ -1,12 +1,12 @@
 This viewer allows to view interactively and locally the latest massive images from Nasa's Roman Telescope
 
-1) Download the largest TIFFs (print size - several gigabytes) from
+1) Download the largest TIFF (print size - several gigabytes) from
     https://science.nasa.gov/asset/roman/orion-nebula/
 
 2) Download and install VIPS from
     https://www.libvips.org/install.html
 
-3) open a terminal or acommand-prompt in the folder where you downloaded the TIFF and type:
+3) open a terminal or a command-prompt in the folder where you downloaded the TIFF and type:
    ```
     vips --vips-progress tiffsave Full-Res-For-Print.tif orion_nebula.tif --Q 80 --compression jpeg --tile --pyramid --tile-width 512 --tile-height 512
     ```
