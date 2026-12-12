@@ -94,15 +94,12 @@ if(APPLE)
     VERBATIM)
 endif()
 
-add_library(vliv_debug_plugin MODULE src/debug_plugin.c)
-target_include_directories(vliv_debug_plugin PRIVATE src)
-set_target_properties(vliv_debug_plugin PROPERTIES
-  PREFIX ""
-  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins")
-
 include(CTest)
 if(BUILD_TESTING)
+  add_library(vliv_test_plugin MODULE src/test_plugin.c)
+  set_target_properties(vliv_test_plugin PROPERTIES PREFIX "")
+  add_executable(vliv_recent_history_test src/recent_history_test.cpp)
+  add_test(NAME portable-recent-history COMMAND vliv_recent_history_test)
   add_executable(vliv_overview_test src/overview_test.cpp)
   target_link_libraries(vliv_overview_test PRIVATE vliv_image)
   add_test(NAME portable-overview COMMAND vliv_overview_test)
@@ -111,8 +108,9 @@ if(BUILD_TESTING)
   add_test(NAME portable-tile-budget COMMAND vliv_tile_test)
   add_executable(vliv_image_test src/image_test.cpp)
   target_link_libraries(vliv_image_test PRIVATE vliv_image)
+  add_dependencies(vliv_image_test vliv_test_plugin)
   add_test(NAME portable-image
-    COMMAND vliv_image_test $<TARGET_FILE:vliv_debug_plugin> ${CMAKE_BINARY_DIR})
+    COMMAND vliv_image_test $<TARGET_FILE:vliv_test_plugin> ${CMAKE_BINARY_DIR})
   add_executable(vliv_format_test src/format_test.cpp)
   target_link_libraries(vliv_format_test PRIVATE vliv_image)
   add_test(NAME portable-formats COMMAND vliv_format_test ${CMAKE_BINARY_DIR})

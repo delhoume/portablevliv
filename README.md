@@ -59,7 +59,9 @@ Launch the viewer with no argument to open an empty window, or pass an image pat
 
 You can also enter a path or URL in the window and press Enter, click **Open** to choose a local file, or drag and drop a file onto the window. Use **Fit** to fit the image to the viewing area. Scroll over the image to zoom (the fitted size is the zoom-out limit) and drag with the left mouse button to pan.
 
-Use **Recent** to browse recently opened sources, or **Clear Recent** to remove the saved recent list.
+Use **Max** to reach the zoom-in limit. Pyramidal images are limited to their full-resolution level (one image pixel per screen coordinate), unless fitting the image requires more magnification. Single-level images retain the 64× limit.
+
+Use **Recent** to browse recently opened sources, with the most recently opened first, or **Clear Recent** to remove the saved recent list.
 
 Enter or drag a folder path, or click **Folder**, to browse its supported images and subfolders as a gallery. Unsupported files are omitted; a recognized image that cannot be decoded shows an error. Click an image to open it or a folder to browse it; **Up** opens the parent folder and **Images** returns to the gallery. TIFF previews use the existing libvips TIFF reader and pyramid levels.
 
@@ -67,14 +69,7 @@ The URL form for a Khufu server should be its base URL (or its `/info` endpoint)
 
 ## Plugins
 
-At startup, the application looks for compatible plugin libraries in a `plugins/` directory relative to its current working directory. CMake places the included debug plugin in `build/plugins`; to load it, run the viewer from the build directory:
-
-```sh
-cd build
-./vliv-portable /path/to/image
-```
-
-The plugin ABI is defined in [`src/plugin.h`](src/plugin.h).
+At startup, the application looks for compatible plugin libraries in a `plugins/` directory relative to its current working directory. The plugin ABI is defined in [`src/plugin.h`](src/plugin.h).
 
 ## Tests
 

@@ -1,5 +1,6 @@
 #include "tile_budget.hpp"
 #include "viewer_status.hpp"
+#include "viewer_zoom.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -20,6 +21,14 @@ int main() {
         require(image_status({100001, 50001}, {33333, 16667}, 1, 4, 1, 2, 3, 5) ==
                 "5.000 gigapixels | Level 2/4 | 33333 x 16667 / 100001 x 50001 | Viewport (1,2) 2 x 3",
                 "Incorrect pyramid status or viewport coordinates");
+        require(maximum_zoom(4, 0.1) == 1.0 && maximum_zoom(1, 0.1) == 64.0 &&
+                maximum_zoom(4, 2.0) == 2.0 && maximum_zoom(1, 80.0) == 80.0,
+                "Incorrect zoom limits");
+        double zoom = 0.5, x = -20, y = -10;
+        zoom_at(4, 0.1, maximum_zoom(4, 0.1), 100, 50, zoom, x, y);
+        require(zoom == 1 && x == -140 && y == -70, "Maximum zoom or anchor is incorrect");
+        zoom_at(0.01, 0.1, maximum_zoom(4, 0.1), 100, 50, zoom, x, y);
+        require(zoom == 0.1 && x == 76 && y == 38, "Fit zoom limit or anchor is incorrect");
         for (uint32_t width = 1; width <= 12; ++width) {
             for (uint32_t height = 1; height <= 12; ++height) {
                 constexpr uint32_t tile_size = 4;

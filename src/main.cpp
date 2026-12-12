@@ -2,6 +2,8 @@
 #include "http.hpp"
 #include "tile_budget.hpp"
 #include "viewer_status.hpp"
+#include "viewer_zoom.hpp"
+#include "recent_history.hpp"
 #include "overview.hpp"
 
 #ifdef __APPLE__
@@ -150,8 +152,10 @@ struct Viewer {
     char path[4096] = {};
     double zoom = 1, offset_x = 0, offset_y = 0;
     bool fit = false;
+    bool max_zoom_request = false;
     double zoom_request = 1;
     std::vector<std::string> recent;
+    std::vector<std::string> navigation_recent;
     size_t recent_index = 0;
     bool recent_open = false;
     bool up_card = false;
@@ -184,7 +188,7 @@ struct Viewer {
         tile_plan = {};
         next_memory_check = {};
     }
-    void open(const std::string& filename, bool from_gallery = false) {
+    void open(const std::string& filename, bool from_gallery = false, bool from_history = false) {
         try {
             if (!is_http_url(filename) && std::filesystem::is_directory(std::filesystem::u8path(filename))) {
                 auto directory = std::filesystem::absolute(std::filesystem::u8path(filename)).lexically_normal();
@@ -207,7 +211,7 @@ struct Viewer {
                 gallery_open = true;
                 std::snprintf(path, sizeof(path), "%s", filename.c_str());
                 error.clear();
-                record_recent(filename);
+                record_recent(filename, from_history);
                 return;
             }
             auto next = plugins.open(filename);
@@ -227,7 +231,7 @@ struct Viewer {
                     gallery_open = true;
                     std::snprintf(path, sizeof(path), "%s", filename.c_str());
                     error.clear();
-                    record_recent(filename);
+                    record_recent(filename, from_history);
                     return;
                 }
                 else
@@ -248,7 +252,7 @@ struct Viewer {
             std::snprintf(path, sizeof(path), "%s", filename.c_str());
             fit = true;
             error.clear();
-            record_recent(filename);
+            record_recent(filename, from_history);
         } catch (const std::exception& e) {
             error = e.what();
         }
@@ -265,6 +269,7 @@ struct Viewer {
         }
         if (recent.size() > 50)
             recent.erase(recent.begin(), recent.end() - 50);
+        navigation_recent = recent;
         recent_index = recent.empty() ? 0 : recent.size() - 1;
     }
     void save_recent() const {
@@ -277,20 +282,13 @@ struct Viewer {
         for (const auto& entry : recent)
             out << entry << '\n';
     }
-    void record_recent(const std::string& source) {
-        auto found = std::find(recent.begin(), recent.end(), source);
-        if (found != recent.end()) {
-            recent_index = static_cast<size_t>(found - recent.begin());
-            return;
-        }
-        recent.push_back(source);
-        if (recent.size() > 50)
-            recent.erase(recent.begin());
-        recent_index = recent.size() - 1;
+    void record_recent(const std::string& source, bool from_history) {
+        update_recent_history(recent, navigation_recent, recent_index, source, from_history);
         save_recent();
     }
     void clear_recent() {
         recent.clear();
+        navigation_recent.clear();
         recent_index = 0;
         save_recent();
         if (recent_open) {
@@ -482,28 +480,28 @@ void draw_view(Viewer& viewer) {
     const auto base = levels[0];
     const double fit_zoom = std::min(static_cast<double>(available.x) / base.width,
                                      static_cast<double>(available.y) / base.height);
+    const double max_zoom = maximum_zoom(levels.size(), fit_zoom);
     if (viewer.fit || viewer.zoom < fit_zoom) {
         viewer.zoom = fit_zoom;
         viewer.offset_x = (available.x - base.width * viewer.zoom) / 2;
         viewer.offset_y = (available.y - base.height * viewer.zoom) / 2;
         viewer.fit = false;
+    } else if (viewer.zoom > max_zoom) {
+        zoom_at(max_zoom, fit_zoom, max_zoom, available.x / 2, available.y / 2,
+                viewer.zoom, viewer.offset_x, viewer.offset_y);
     }
     ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsItemHovered() && io.MouseWheel != 0) {
-        double old = viewer.zoom;
-        viewer.zoom = std::clamp(old * std::pow(1.25, io.MouseWheel),
-                                 fit_zoom, std::max(64.0, fit_zoom));
         double x = io.MousePos.x - origin.x, y = io.MousePos.y - origin.y;
-        viewer.offset_x = x - (x - viewer.offset_x) * viewer.zoom / old;
-        viewer.offset_y = y - (y - viewer.offset_y) * viewer.zoom / old;
+        zoom_at(viewer.zoom * std::pow(1.25, io.MouseWheel), fit_zoom, max_zoom, x, y,
+                viewer.zoom, viewer.offset_x, viewer.offset_y);
     }
-    if (viewer.zoom_request != 1) {
-        double old = viewer.zoom;
-        viewer.zoom = std::clamp(old * viewer.zoom_request, fit_zoom, std::max(64.0, fit_zoom));
-        double x = available.x / 2, y = available.y / 2;
-        viewer.offset_x = x - (x - viewer.offset_x) * viewer.zoom / old;
-        viewer.offset_y = y - (y - viewer.offset_y) * viewer.zoom / old;
+    if (viewer.zoom_request != 1 || viewer.max_zoom_request) {
+        const double target = viewer.max_zoom_request ? max_zoom : viewer.zoom * viewer.zoom_request;
+        zoom_at(target, fit_zoom, max_zoom, available.x / 2, available.y / 2,
+                viewer.zoom, viewer.offset_x, viewer.offset_y);
         viewer.zoom_request = 1;
+        viewer.max_zoom_request = false;
     }
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         viewer.offset_x += io.MouseDelta.x;
@@ -1081,14 +1079,14 @@ int main(int argc, char **argv) {
             if (toolbar_button("Open Folder", ToolIcon::Folder))
                 browse_file(viewer, window, true);
             ImGui::SameLine();
-            ImGui::BeginDisabled(viewer.recent.empty() || viewer.recent_index == 0);
+            ImGui::BeginDisabled(viewer.navigation_recent.empty() || viewer.recent_index == 0);
             if (toolbar_button("Previous", ToolIcon::Previous))
-                viewer.open(viewer.recent[viewer.recent_index - 1]);
+                viewer.open(viewer.navigation_recent[viewer.recent_index - 1], false, true);
             ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::BeginDisabled(viewer.recent.empty() || viewer.recent_index + 1 >= viewer.recent.size());
+            ImGui::BeginDisabled(viewer.navigation_recent.empty() || viewer.recent_index + 1 >= viewer.navigation_recent.size());
             if (toolbar_button("Next", ToolIcon::Next))
-                viewer.open(viewer.recent[viewer.recent_index + 1]);
+                viewer.open(viewer.navigation_recent[viewer.recent_index + 1], false, true);
             ImGui::EndDisabled();
             ImGui::SameLine();
             if (toolbar_button("Recent", ToolIcon::Recent)) {
@@ -1110,14 +1108,17 @@ int main(int argc, char **argv) {
             ImGui::Dummy(ImVec2(0, 0));
             const bool can_zoom = viewer.image && !viewer.gallery_open;
             ImGui::BeginDisabled(!can_zoom);
-            if (toolbar_button("Zoom Out", ToolIcon::ZoomOut))
-                viewer.zoom_request = 1 / 1.5;
+            if (toolbar_button("Zoom In", ToolIcon::ZoomIn))
+                viewer.zoom_request = 1.5;
             ImGui::SameLine();
             if (toolbar_button("Fit", ToolIcon::Fit))
                 viewer.fit = true;
             ImGui::SameLine();
-            if (toolbar_button("Zoom In", ToolIcon::ZoomIn))
-                viewer.zoom_request = 1.5;
+            if (toolbar_button("Max", ToolIcon::ZoomIn))
+                viewer.max_zoom_request = true;
+            ImGui::SameLine();
+            if (toolbar_button("Zoom Out", ToolIcon::ZoomOut))
+                viewer.zoom_request = 1 / 1.5;
             ImGui::EndDisabled();
             if ((viewer.khufu || viewer.folder_active) && !viewer.gallery_open) {
                 ImGui::SameLine();

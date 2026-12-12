@@ -140,8 +140,8 @@ int main(int argc, char **argv) {
         image.reset();
         std::filesystem::remove(file);
 
-        auto debug = dir / "vliv-test.vld";
-        { std::ofstream out(debug); require(out.good(), "Cannot create plugin fixture"); }
+        auto plugin_image = dir / "vliv-test.fixture";
+        { std::ofstream out(plugin_image); require(out.good(), "Cannot create plugin fixture"); }
         auto plugin_dir = dir / "vliv-plugin-scan-test";
         require(std::filesystem::create_directory(plugin_dir), "Plugin fixture directory already exists");
         struct PluginCleanup {
@@ -160,15 +160,15 @@ int main(int argc, char **argv) {
             auto errors = scanned.load_directory(plugin_dir.u8string());
             require(errors.size() == 1 && errors[0].find("broken") != std::string::npos,
                     "Plugin scan did not ignore metadata or report invalid plugin");
-            auto scanned_image = scanned.open(debug.u8string());
-            require(scanned_image && scanned_image->levels().size() == 9,
-                    "Valid debug plugin was not loaded");
+            auto scanned_image = scanned.open(plugin_image.u8string());
+            require(scanned_image && scanned_image->levels().size() == 2,
+                    "Valid test plugin was not loaded");
         }
         {
             Plugins plugins;
             plugins.load(argv[1]);
-            image = plugins.open(debug.string());
-            require(image && image->levels().size() == 9, "Plugin image not opened");
+            image = plugins.open(plugin_image.string());
+            require(image && image->levels().size() == 2, "Plugin image not opened");
             require(!plugins.open("other.png"), "Plugin accepted wrong extension");
 
             auto gallery_dir = dir / "vliv-directory-gallery-test";
@@ -185,11 +185,12 @@ int main(int argc, char **argv) {
             int tif_saved = vips_tiffsave(gallery_raw, (gallery_dir / "image.tif").string().c_str(), nullptr);
             g_object_unref(gallery_raw);
             require(png_saved == 0 && tif_saved == 0, "Cannot save gallery fixtures");
-            std::filesystem::copy_file(gallery_dir / "image.png", gallery_dir / "._image.png");
+            { std::ofstream out(gallery_dir / "._image.png"); out << "AppleDouble metadata";
+              require(out.good(), "Cannot create gallery metadata fixture"); }
             std::filesystem::copy_file(gallery_dir / "image.png", gallery_dir / "nested" / "hidden.png");
             std::filesystem::copy_file(dzi, gallery_dir / "image.dzi");
             for (const char *name : {"notes.txt", "fake.dzi", "fake.avi", "fake.tif",
-                                     "fake.png", "plugin.vld"}) {
+                                     "fake.png", "plugin.fixture"}) {
                 std::ofstream out(gallery_dir / name);
                 require(out.good(), "Cannot create gallery fixture");
             }
@@ -218,18 +219,18 @@ int main(int argc, char **argv) {
                             preview.width == 20 && preview.height == 10 && preview.pixels[3] == 255,
                             "Cannot create a local TIFF thumbnail");
                 }
-                if (name == "plugin.vld")
+                if (name == "plugin.fixture")
                     found_plugin = entry.plugin;
             }
             require(found_tiff && found_plugin, "Gallery missed TIFF or plugin-supported image");
         }
-        pixels = image->read(0, 256, 257, 1, 1);
-        require(pixels[0] == 255 && pixels[1] == 255 && pixels[3] == 255,
+        pixels = image->read(0, 1, 1, 1, 1);
+        require(pixels[0] == 12 && pixels[1] == 34 && pixels[2] == 56 && pixels[3] == 255,
                 "Plugin image did not outlive its registry");
-        pixels = image->read(0, 65535, 65535, 1, 1);
-        require(pixels[3] == 255, "Could not read the far edge of a large image");
+        pixels = image->read(0, 3, 3, 1, 1);
+        require(pixels[3] == 255, "Could not read the far edge of the plugin image");
         image.reset();
-        std::filesystem::remove(debug);
+        std::filesystem::remove(plugin_image);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         result = 1;
