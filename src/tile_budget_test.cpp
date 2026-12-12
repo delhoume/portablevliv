@@ -29,6 +29,14 @@ int main() {
         require(zoom == 1 && x == -140 && y == -70, "Maximum zoom or anchor is incorrect");
         zoom_at(0.01, 0.1, maximum_zoom(4, 0.1), 100, 50, zoom, x, y);
         require(zoom == 0.1 && x == 76 && y == 38, "Fit zoom limit or anchor is incorrect");
+        require(pan_image_offset(-100, 30, 1000, 400) == -70 &&
+                pan_image_offset(-100, -1000, 1000, 400) == -600 &&
+                pan_image_offset(-100, 1000, 1000, 400) == 0,
+                "Panning a large image escaped the viewport");
+        require(pan_image_offset(40, -1000, 100, 400) == 0 &&
+                pan_image_offset(40, 1000, 100, 400) == 300 &&
+                pan_image_offset(0, 10, 400, 400) == 0,
+                "Panning a small or fitted image escaped the viewport");
         for (uint32_t width = 1; width <= 12; ++width) {
             for (uint32_t height = 1; height <= 12; ++height) {
                 constexpr uint32_t tile_size = 4;

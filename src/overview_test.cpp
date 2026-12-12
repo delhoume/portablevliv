@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
@@ -85,12 +86,85 @@ int main() {
         auto view = overview_viewport(-25, -10, 0.5, 0.5, 100, 50, {400, 200});
         require(view.visible && std::abs(view.left - 0.125) < 1e-9 &&
                 std::abs(view.top - 0.1) < 1e-9 && std::abs(view.right - 0.625) < 1e-9 &&
-                std::abs(view.bottom - 0.6) < 1e-9, "Incorrect overview viewport");
+                std::abs(view.bottom - 0.6) < 1e-9 &&
+                view.edges == (OverviewLeft | OverviewRight | OverviewTop | OverviewBottom),
+                "Incorrect overview viewport");
+        require(overview_viewport(10, -25, 1, 1, 50, 50, {100, 100}).edges ==
+                    (OverviewRight | OverviewTop | OverviewBottom) &&
+                overview_viewport(-60, -25, 1, 1, 50, 50, {100, 100}).edges ==
+                    (OverviewLeft | OverviewTop | OverviewBottom) &&
+                overview_viewport(-25, 10, 1, 1, 50, 50, {100, 100}).edges ==
+                    (OverviewLeft | OverviewRight | OverviewBottom) &&
+                overview_viewport(-25, -60, 1, 1, 50, 50, {100, 100}).edges ==
+                    (OverviewLeft | OverviewRight | OverviewTop),
+                "Overview showed an edge outside the image");
+        require(overview_viewport(0, 0, 1, 1, 100, 100, {100, 100}).edges ==
+                    (OverviewLeft | OverviewRight | OverviewTop | OverviewBottom) &&
+                overview_viewport(10, 10, 1, 1, 200, 200, {100, 100}).edges == 0,
+                "Overview boundary edges were not handled correctly");
         view = overview_viewport(100, 100, 1, 1, 50, 50, {400, 200});
-        require(!view.visible, "Offscreen viewport was drawn");
+        require(!view.visible && view.edges == 0, "Offscreen viewport was drawn");
         view = overview_viewport(0, 0, 1, 1, 1000, 1000, {400, 200});
         require(view.visible && view.left == 0 && view.top == 0 &&
                 view.right == 1 && view.bottom == 1, "Full-image viewport was not clipped");
+        require(overview_drag_offset(-200, 10, 100, 1000, 400) == -300 &&
+                overview_drag_offset(-300, -10, 100, 1000, 400) == -200,
+                "Overview drag did not move the image in the opposite direction");
+        require(overview_drag_offset(-200, 100, 100, 1000, 400) == -600 &&
+                overview_drag_offset(-200, -100, 100, 1000, 400) == 0,
+                "Overview drag exceeded the image bounds");
+        require(overview_drag_offset(50, 20, 100, 300, 400) == 50,
+                "Overview drag moved an image that fits the viewport");
+        for (auto size : {LevelSize{1, 1}, LevelSize{50, 20}, LevelSize{100, 300}}) {
+            auto layout = overview_layout(size.width, size.height, 200, 100);
+            require(layout.x >= 0 && layout.y >= 0 && layout.width > 0 && layout.height > 0 &&
+                    layout.x + layout.width <= size.width + 1e-9 &&
+                    layout.y + layout.height <= size.height + 1e-9 &&
+                    std::abs(layout.width / layout.height - 2) < 1e-9,
+                    "Overview panel does not fit the available area");
+        }
+        OverviewViewport selection{0.2, 0.2, 0.8, 0.8, true};
+        require(overview_hit_test(-1, 50, 100, 100, selection) == OverviewOutside &&
+                overview_hit_test(10, 50, 100, 100, selection) == OverviewBackground &&
+                overview_hit_test(50, 50, 100, 100, selection) == OverviewMove &&
+                overview_hit_test(21, 21, 100, 100, selection) == OverviewMove &&
+                overview_hit_test(1, 1, 100, 100, selection) == (OverviewLeft | OverviewTop) &&
+                overview_hit_test(99, 50, 100, 100, selection) == OverviewRight,
+                "Overview panel and selection hit testing failed");
+        OverviewLayout start{50, 30, 100, 50};
+        auto resized = overview_resize_layout(start, OverviewLeft, -50, 0, 300, 200);
+        require(resized.width == 150 && resized.height == 75 &&
+                resized.x + resized.width == 150 && resized.y == 17.5,
+                "Overview edge resize did not preserve aspect ratio and opposite edge");
+        resized = overview_resize_layout(start, OverviewLeft | OverviewTop, -50, -25, 300, 200);
+        require(resized.width == 150 && resized.height == 75 &&
+                resized.x == 0 && resized.y == 5,
+                "Overview corner resize did not preserve the opposite corner");
+        resized = overview_resize_layout(start, OverviewLeft | OverviewTop, -500, -500, 300, 200);
+        require(resized.x >= 0 && resized.y >= 0 &&
+                resized.x + resized.width <= 300 && resized.y + resized.height <= 200 &&
+                std::abs(resized.width / resized.height - 2) < 1e-9,
+                "Overview resize escaped the viewport");
+        resized = overview_clamp_layout(40, 40, start);
+        require(resized.x >= 0 && resized.y >= 0 && resized.width == 40 &&
+                resized.height == 20 && resized.x + resized.width <= 40 &&
+                resized.y + resized.height <= 40, "Resized window clipped the overview");
+        auto moved = overview_clamp_layout(300, 200, {-50, 180, 100, 50});
+        require(moved.x == 0 && moved.y == 150 && moved.width == 100 && moved.height == 50,
+                "Moved overview was not constrained to the window");
+        std::stringstream settings;
+        const OverviewLayout saved{12.25, 30.5, 120.125, 60.0625};
+        write_overview_layout(settings, saved);
+        auto restored = read_overview_layout(settings);
+        require(restored.x == saved.x && restored.y == saved.y &&
+                restored.width == saved.width && restored.height == saved.height,
+                "Overview settings did not round-trip");
+        for (const char *invalid : {"1 2 -3 4", "1 2 3", "1 2 3 4 extra", "nan 2 3 4"}) {
+            std::istringstream input(invalid);
+            bool rejected = false;
+            try { read_overview_layout(input); } catch (const std::runtime_error&) { rejected = true; }
+            require(rejected, "Invalid overview settings were accepted");
+        }
         Fixture single({{8, 4}});
         Overview single_preview(single.levels(), 4, 4, 0);
         require(single_preview.level() == 0 && single_preview.width() == 4 &&

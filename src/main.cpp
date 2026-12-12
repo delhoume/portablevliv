@@ -3,6 +3,7 @@
 #include "tile_budget.hpp"
 #include "viewer_status.hpp"
 #include "viewer_zoom.hpp"
+#include "window_geometry.hpp"
 #include "recent_history.hpp"
 #include "overview.hpp"
 
@@ -43,6 +44,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -75,6 +77,66 @@ std::filesystem::path recent_file() {
         return std::filesystem::path(home) / ".config" / "vliv" / "recent.txt";
 #endif
     return {};
+}
+
+std::optional<WindowGeometry> load_window_settings() {
+    auto file = recent_file();
+    if (file.empty())
+        return std::nullopt;
+    file = file.parent_path() / "window.txt";
+    std::error_code ec;
+    bool exists = std::filesystem::exists(file, ec);
+    if (ec)
+        throw std::runtime_error("Cannot check window settings: " + ec.message());
+    if (!exists)
+        return std::nullopt;
+    std::ifstream input(file);
+    if (!input)
+        throw std::runtime_error("Cannot open window settings");
+    return read_window_geometry(input);
+}
+
+void save_window_settings(const WindowGeometry& geometry) {
+    auto file = recent_file();
+    if (file.empty())
+        throw std::runtime_error("Cannot locate the configuration directory");
+    file = file.parent_path() / "window.txt";
+    std::filesystem::create_directories(file.parent_path());
+    std::ofstream output(file, std::ios::trunc);
+    if (!output)
+        throw std::runtime_error("Cannot open window settings for writing");
+    write_window_geometry(output, geometry);
+    output.close();
+    if (!output)
+        throw std::runtime_error("Cannot finish writing window settings");
+}
+
+std::vector<WindowWorkArea> window_work_areas() {
+    int count = 0;
+    GLFWmonitor **monitors = glfwGetMonitors(&count);
+    GLFWmonitor *primary = glfwGetPrimaryMonitor();
+    std::vector<WindowWorkArea> areas;
+    for (int i = 0; i < count; ++i) {
+        WindowWorkArea area{};
+        glfwGetMonitorWorkarea(monitors[i], &area.x, &area.y, &area.width, &area.height);
+        if (area.width <= 0 || area.height <= 0)
+            continue;
+        if (monitors[i] == primary)
+            areas.insert(areas.begin(), area);
+        else
+            areas.push_back(area);
+    }
+    return areas;
+}
+
+void update_window_geometry(GLFWwindow *window, WindowGeometry& geometry) {
+    if (glfwGetWindowAttrib(window, GLFW_ICONIFIED))
+        return;
+    geometry.maximized = glfwGetWindowAttrib(window, GLFW_MAXIMIZED) == GLFW_TRUE;
+    if (!geometry.maximized) {
+        glfwGetWindowPos(window, &geometry.x, &geometry.y);
+        glfwGetWindowSize(window, &geometry.width, &geometry.height);
+    }
 }
 
 struct Texture {
@@ -136,6 +198,11 @@ struct Viewer {
     GLuint overview_texture = 0;
     uint32_t overview_target_width = 0, overview_target_height = 0;
     bool overview_failed = false;
+    int overview_interaction = OverviewOutside;
+    ImVec2 overview_drag_start{};
+    bool overview_custom_layout = false;
+    bool overview_layout_dirty = false;
+    OverviewLayout overview_custom{}, overview_resize_start{};
     std::chrono::steady_clock::time_point next_memory_check{};
     std::string error;
     std::string status = "No image";
@@ -176,6 +243,7 @@ struct Viewer {
         overview.reset();
         overview_target_width = overview_target_height = 0;
         overview_failed = false;
+        overview_interaction = OverviewOutside;
     }
     void clear_textures() {
         for (auto& entry : textures)
@@ -187,6 +255,45 @@ struct Viewer {
         memory_check_failed = false;
         tile_plan = {};
         next_memory_check = {};
+    }
+    void load_overview_settings() {
+        auto file = recent_file();
+        if (file.empty())
+            return;
+        file = file.parent_path() / "overview.txt";
+        std::error_code ec;
+        bool exists = std::filesystem::exists(file, ec);
+        if (ec)
+            throw std::runtime_error("Cannot check overview settings: " + ec.message());
+        if (!exists)
+            return;
+        std::ifstream in(file);
+        if (!in)
+            throw std::runtime_error("Cannot open overview settings");
+        overview_custom = read_overview_layout(in);
+        overview_custom_layout = true;
+    }
+    void save_overview_settings() {
+        if (!overview_layout_dirty)
+            return;
+        try {
+            auto file = recent_file();
+            if (file.empty())
+                throw std::runtime_error("Cannot locate the configuration directory");
+            file = file.parent_path() / "overview.txt";
+            std::filesystem::create_directories(file.parent_path());
+            std::ofstream out(file, std::ios::trunc);
+            if (!out)
+                throw std::runtime_error("Cannot open overview settings for writing");
+            write_overview_layout(out, overview_custom);
+            out.close();
+            if (!out)
+                throw std::runtime_error("Cannot finish writing overview settings");
+            overview_layout_dirty = false;
+        } catch (const std::exception& e) {
+            error = std::string("Overview settings: ") + e.what();
+            std::cerr << error << '\n';
+        }
     }
     void open(const std::string& filename, bool from_gallery = false, bool from_history = false) {
         try {
@@ -237,6 +344,7 @@ struct Viewer {
                 else
                     next = open_local_image(filename);
             }
+            save_overview_settings();
             clear_textures();
             clear_overview();
             image = std::move(next);
@@ -315,6 +423,7 @@ struct Viewer {
     void open_khufu(size_t index) {
         try {
             auto next = open_khufu_image(*khufu, index);
+            save_overview_settings();
             clear_textures();
             clear_overview();
             image = std::move(next);
@@ -380,6 +489,26 @@ uint32_t choose_level(const Image& image, double zoom) {
     return selected;
 }
 
+struct OverviewBounds {
+    ImVec2 begin, size;
+};
+
+OverviewLayout current_overview_layout(const Viewer& viewer, ImVec2 available) {
+    if (viewer.overview_custom_layout) {
+        auto layout = viewer.overview_custom;
+        const auto base = viewer.image->levels()[0];
+        layout.height = layout.width * static_cast<double>(base.height) / base.width;
+        return overview_clamp_layout(available.x, available.y, layout);
+    }
+    return overview_layout(available.x, available.y, viewer.overview->width(), viewer.overview->height());
+}
+
+OverviewBounds overview_bounds(const Viewer& viewer, ImVec2 origin, ImVec2 available) {
+    auto layout = current_overview_layout(viewer, available);
+    return {ImVec2(origin.x + static_cast<float>(layout.x), origin.y + static_cast<float>(layout.y)),
+            ImVec2(static_cast<float>(layout.width), static_cast<float>(layout.height))};
+}
+
 void draw_overview(Viewer& viewer, ImDrawList *draw, ImVec2 origin, ImVec2 available,
                    LevelSize level_size, double scale_x, double scale_y) {
     if (viewer.image->levels().size() < 2)
@@ -397,6 +526,14 @@ void draw_overview(Viewer& viewer, ImDrawList *draw, ImVec2 origin, ImVec2 avail
         ImGui::GetWindowWidth() * 0.25f, available.x - 2 * margin, static_cast<float>(max_texture)}))));
     uint32_t target_height = static_cast<uint32_t>(std::max(1.0f, std::floor(std::min(
         available.y - 2 * margin, static_cast<float>(max_texture)))));
+    if (viewer.overview_custom_layout && viewer.overview && viewer.overview_interaction != OverviewOutside) {
+        target_width = viewer.overview_target_width;
+        target_height = viewer.overview_target_height;
+    } else if (viewer.overview_custom_layout && viewer.overview) {
+        const auto layout = current_overview_layout(viewer, available);
+        target_width = static_cast<uint32_t>(std::max(1.0, std::min(layout.width, static_cast<double>(max_texture))));
+        target_height = static_cast<uint32_t>(std::max(1.0, std::min(layout.height, static_cast<double>(max_texture))));
+    }
     if (target_width != viewer.overview_target_width || target_height != viewer.overview_target_height) {
         viewer.clear_overview();
         viewer.overview_target_width = target_width;
@@ -444,20 +581,32 @@ void draw_overview(Viewer& viewer, ImDrawList *draw, ImVec2 origin, ImVec2 avail
     }
     if (!viewer.overview || !viewer.overview_texture)
         return;
-    ImVec2 begin(origin.x + available.x - margin - viewer.overview->width(), origin.y + margin);
-    ImVec2 end(begin.x + viewer.overview->width(), begin.y + viewer.overview->height());
+    const auto bounds = overview_bounds(viewer, origin, available);
+    ImVec2 begin = bounds.begin;
+    ImVec2 end(begin.x + bounds.size.x, begin.y + bounds.size.y);
     draw->PushClipRect(origin, ImVec2(origin.x + available.x, origin.y + available.y), true);
-    draw->AddImage((ImTextureID)(intptr_t)viewer.overview_texture, begin, end);
+    draw->AddImage((ImTextureID)(intptr_t)viewer.overview_texture, begin, end,
+                   ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, 180));
     draw->AddRect(begin, end, IM_COL32(255, 255, 255, 220));
     auto viewport = overview_viewport(viewer.offset_x, viewer.offset_y, scale_x, scale_y,
                                       available.x, available.y, level_size);
     if (viewport.visible) {
-        ImVec2 top_left(begin.x + static_cast<float>(viewport.left * viewer.overview->width()),
-                        begin.y + static_cast<float>(viewport.top * viewer.overview->height()));
-        ImVec2 bottom_right(begin.x + static_cast<float>(viewport.right * viewer.overview->width()),
-                            begin.y + static_cast<float>(viewport.bottom * viewer.overview->height()));
+        ImVec2 top_left(begin.x + static_cast<float>(viewport.left * bounds.size.x),
+                        begin.y + static_cast<float>(viewport.top * bounds.size.y));
+        ImVec2 bottom_right(begin.x + static_cast<float>(viewport.right * bounds.size.x),
+                            begin.y + static_cast<float>(viewport.bottom * bounds.size.y));
+        draw->PushClipRect(begin, end, true);
         draw->AddRectFilled(top_left, bottom_right, IM_COL32(255, 50, 50, 55));
-        draw->AddRect(top_left, bottom_right, IM_COL32(255, 50, 50, 255), 0, 0, 2.0f);
+        ImU32 color = IM_COL32(255, 50, 50, 255);
+        if (viewport.edges & OverviewLeft)
+            draw->AddLine(top_left, ImVec2(top_left.x, bottom_right.y), color, 2.0f);
+        if (viewport.edges & OverviewRight)
+            draw->AddLine(ImVec2(bottom_right.x, top_left.y), bottom_right, color, 2.0f);
+        if (viewport.edges & OverviewTop)
+            draw->AddLine(top_left, ImVec2(bottom_right.x, top_left.y), color, 2.0f);
+        if (viewport.edges & OverviewBottom)
+            draw->AddLine(ImVec2(top_left.x, bottom_right.y), bottom_right, color, 2.0f);
+        draw->PopClipRect();
     }
     draw->PopClipRect();
 }
@@ -503,9 +652,77 @@ void draw_view(Viewer& viewer) {
         viewer.zoom_request = 1;
         viewer.max_zoom_request = false;
     }
-    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-        viewer.offset_x += io.MouseDelta.x;
-        viewer.offset_y += io.MouseDelta.y;
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (viewer.overview_interaction != OverviewOutside)
+            viewer.save_overview_settings();
+        viewer.overview_interaction = OverviewOutside;
+    }
+    if (viewer.overview && viewer.overview_texture) {
+        const auto bounds = overview_bounds(viewer, origin, available);
+        auto viewport = overview_viewport(viewer.offset_x, viewer.offset_y, viewer.zoom, viewer.zoom,
+                                          available.x, available.y, base);
+        int hit = ImGui::IsItemHovered()
+            ? overview_hit_test(io.MousePos.x - bounds.begin.x, io.MousePos.y - bounds.begin.y,
+                                bounds.size.x, bounds.size.y, viewport)
+            : OverviewOutside;
+        if (hit == OverviewMove && viewport.left == 0 && viewport.top == 0 &&
+            viewport.right == 1 && viewport.bottom == 1)
+            hit = OverviewBackground;
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hit != OverviewOutside) {
+            viewer.overview_interaction = hit;
+            viewer.overview_drag_start = io.MousePos;
+            viewer.overview_resize_start = current_overview_layout(viewer, available);
+        }
+        int interaction = viewer.overview_interaction != OverviewOutside ? viewer.overview_interaction : hit;
+        if (interaction == OverviewMove || interaction == OverviewBackground)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        else if (interaction >= OverviewLeft) {
+            bool horizontal = interaction & (OverviewLeft | OverviewRight);
+            bool vertical = interaction & (OverviewTop | OverviewBottom);
+            ImGui::SetMouseCursor(horizontal && vertical
+                ? ((bool(interaction & OverviewLeft) == bool(interaction & OverviewTop))
+                    ? ImGuiMouseCursor_ResizeNWSE : ImGuiMouseCursor_ResizeNESW)
+                : horizontal ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
+        }
+        if (viewer.overview_interaction == OverviewMove &&
+            !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            viewer.offset_x = overview_drag_offset(viewer.offset_x, io.MouseDelta.x,
+                bounds.size.x, base.width * viewer.zoom, available.x);
+            viewer.offset_y = overview_drag_offset(viewer.offset_y, io.MouseDelta.y,
+                bounds.size.y, base.height * viewer.zoom, available.y);
+        } else if (viewer.overview_interaction == OverviewBackground &&
+                   !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            auto layout = viewer.overview_resize_start;
+            layout.x += io.MousePos.x - viewer.overview_drag_start.x;
+            layout.y += io.MousePos.y - viewer.overview_drag_start.y;
+            layout = overview_clamp_layout(available.x, available.y, layout);
+            if (viewer.overview_layout_dirty ||
+                layout.x != viewer.overview_resize_start.x || layout.y != viewer.overview_resize_start.y) {
+                viewer.overview_custom = layout;
+                viewer.overview_custom_layout = true;
+                viewer.overview_layout_dirty = true;
+            }
+        } else if (viewer.overview_interaction >= OverviewLeft) {
+            auto layout = overview_resize_layout(viewer.overview_resize_start,
+                viewer.overview_interaction,
+                io.MousePos.x - viewer.overview_drag_start.x,
+                io.MousePos.y - viewer.overview_drag_start.y, available.x, available.y);
+            if (viewer.overview_layout_dirty ||
+                layout.x != viewer.overview_resize_start.x || layout.y != viewer.overview_resize_start.y ||
+                layout.width != viewer.overview_resize_start.width ||
+                layout.height != viewer.overview_resize_start.height) {
+                viewer.overview_custom = layout;
+                viewer.overview_custom_layout = true;
+                viewer.overview_layout_dirty = true;
+            }
+        }
+    }
+    if (viewer.overview_interaction == OverviewOutside && ImGui::IsItemActive() &&
+        ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        viewer.offset_x = pan_image_offset(viewer.offset_x, io.MouseDelta.x,
+                                           base.width * viewer.zoom, available.x);
+        viewer.offset_y = pan_image_offset(viewer.offset_y, io.MouseDelta.y,
+                                           base.height * viewer.zoom, available.y);
     }
 
     uint32_t level = choose_level(*viewer.image, viewer.zoom);
@@ -1025,11 +1242,43 @@ int main(int argc, char **argv) {
         vips_shutdown();
         return 1;
     }
-    GLFWwindow *window = glfwCreateWindow(1200, 800, "vliv portable", nullptr, nullptr);
+    std::optional<WindowGeometry> saved_window;
+    std::string window_settings_error;
+    bool restore_position = false;
+    try {
+        saved_window = load_window_settings();
+        if (saved_window) {
+            auto areas = window_work_areas();
+            if (areas.empty()) {
+                std::cerr << "Cannot determine monitor work areas; using the default window position\n";
+            } else {
+                *saved_window = visible_window_geometry(*saved_window, areas);
+                restore_position = true;
+            }
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        }
+    } catch (const std::exception& e) {
+        window_settings_error = std::string("Window settings: ") + e.what();
+        std::cerr << window_settings_error << '\n';
+    }
+    GLFWwindow *window = glfwCreateWindow(saved_window ? saved_window->width : 1200,
+                                          saved_window ? saved_window->height : 800,
+                                          "vliv portable", nullptr, nullptr);
     if (!window) {
         glfwTerminate();
         vips_shutdown();
         return 1;
+    }
+    if (saved_window) {
+        if (restore_position)
+            glfwSetWindowPos(window, saved_window->x, saved_window->y);
+        glfwShowWindow(window);
+    }
+    WindowGeometry window_geometry;
+    update_window_geometry(window, window_geometry);
+    if (saved_window && saved_window->maximized) {
+        glfwMaximizeWindow(window);
+        window_geometry.maximized = true;
     }
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
@@ -1040,8 +1289,16 @@ int main(int argc, char **argv) {
     ImGui_ImplOpenGL2_Init();
     {
         Viewer viewer;
+        viewer.error = window_settings_error;
         glfwSetWindowUserPointer(window, &viewer);
         glfwSetDropCallback(window, drop_callback);
+        try {
+            viewer.load_overview_settings();
+        } catch (const std::exception& e) {
+            if (!viewer.error.empty())
+                viewer.error += '\n';
+            viewer.error += std::string("Overview settings: ") + e.what();
+        }
         try {
             viewer.load_recent();
             load_plugins(viewer, std::filesystem::current_path() / "plugins");
@@ -1061,6 +1318,7 @@ int main(int argc, char **argv) {
         }
         while (!glfwWindowShouldClose(window)) {
             glfwPollEvents();
+            update_window_geometry(window, window_geometry);
             if (!viewer.pending_path.empty()) {
                 viewer.open(viewer.pending_path);
                 viewer.pending_path.clear();
@@ -1132,6 +1390,9 @@ int main(int argc, char **argv) {
                     viewer.error.clear();
             }
             if (viewer.gallery_open) {
+                if (viewer.overview_interaction != OverviewOutside)
+                    viewer.save_overview_settings();
+                viewer.overview_interaction = OverviewOutside;
                 draw_gallery(viewer);
             } else {
                 draw_view(viewer);
@@ -1146,6 +1407,12 @@ int main(int argc, char **argv) {
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
             glfwSwapBuffers(window);
+        }
+        viewer.save_overview_settings();
+        try {
+            save_window_settings(window_geometry);
+        } catch (const std::exception& e) {
+            std::cerr << "Window settings: " << e.what() << '\n';
         }
     }
     ImGui_ImplOpenGL2_Shutdown();

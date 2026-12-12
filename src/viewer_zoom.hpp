@@ -16,4 +16,9 @@ inline void zoom_at(double target, double fit_zoom, double max_zoom, double x, d
     offset_y = y - (y - offset_y) * zoom / old;
 }
 
+inline double pan_image_offset(double offset, double delta, double image_extent, double view_extent) {
+    const double difference = view_extent - image_extent;
+    return std::clamp(offset + delta, std::min(0.0, difference), std::max(0.0, difference));
+}
+
 #endif

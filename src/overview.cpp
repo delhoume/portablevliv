@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <istream>
 #include <limits>
+#include <ostream>
 #include <stdexcept>
 
 namespace {
@@ -124,9 +127,114 @@ ImageThumbnail make_thumbnail(Image& image, uint32_t width, uint32_t height) {
 
 OverviewViewport overview_viewport(double offset_x, double offset_y, double scale_x, double scale_y,
                                    double view_width, double view_height, LevelSize level) {
-    double left = std::clamp(-offset_x / scale_x / level.width, 0.0, 1.0);
-    double top = std::clamp(-offset_y / scale_y / level.height, 0.0, 1.0);
-    double right = std::clamp((view_width - offset_x) / scale_x / level.width, 0.0, 1.0);
-    double bottom = std::clamp((view_height - offset_y) / scale_y / level.height, 0.0, 1.0);
-    return {left, top, right, bottom, right > left && bottom > top};
+    double raw_left = -offset_x / scale_x / level.width;
+    double raw_top = -offset_y / scale_y / level.height;
+    double raw_right = (view_width - offset_x) / scale_x / level.width;
+    double raw_bottom = (view_height - offset_y) / scale_y / level.height;
+    double left = std::clamp(raw_left, 0.0, 1.0);
+    double top = std::clamp(raw_top, 0.0, 1.0);
+    double right = std::clamp(raw_right, 0.0, 1.0);
+    double bottom = std::clamp(raw_bottom, 0.0, 1.0);
+    bool visible = right > left && bottom > top;
+    int edges = 0;
+    if (visible) {
+        if (raw_left >= 0 && raw_left <= 1) edges |= OverviewLeft;
+        if (raw_right >= 0 && raw_right <= 1) edges |= OverviewRight;
+        if (raw_top >= 0 && raw_top <= 1) edges |= OverviewTop;
+        if (raw_bottom >= 0 && raw_bottom <= 1) edges |= OverviewBottom;
+    }
+    return {left, top, right, bottom, visible, edges};
+}
+
+double overview_drag_offset(double offset, double delta, double overview_extent,
+                            double image_extent, double view_extent) {
+    if (image_extent <= view_extent)
+        return offset;
+    return std::clamp(offset - delta * image_extent / overview_extent,
+                      view_extent - image_extent, 0.0);
+}
+
+OverviewLayout read_overview_layout(std::istream& input) {
+    OverviewLayout layout{};
+    if (!(input >> layout.x >> layout.y >> layout.width >> layout.height) ||
+        !std::isfinite(layout.x) || !std::isfinite(layout.y) ||
+        !std::isfinite(layout.width) || !std::isfinite(layout.height) ||
+        layout.x < 0 || layout.y < 0 || layout.width <= 0 || layout.height <= 0 ||
+        layout.x > 1000000 || layout.y > 1000000 ||
+        layout.width > 1000000 || layout.height > 1000000)
+        throw std::runtime_error("Invalid overview layout");
+    input >> std::ws;
+    if (!input.eof())
+        throw std::runtime_error("Invalid overview layout");
+    return layout;
+}
+
+void write_overview_layout(std::ostream& output, OverviewLayout layout) {
+    output << std::setprecision(std::numeric_limits<double>::max_digits10)
+           << layout.x << ' ' << layout.y << ' ' << layout.width << ' ' << layout.height << '\n';
+    if (!output)
+        throw std::runtime_error("Cannot write overview layout");
+}
+
+OverviewLayout overview_layout(double view_width, double view_height,
+                               double overview_width, double overview_height) {
+    const double margin = std::min({8.0, std::max(0.0, (view_width - 1) / 2),
+                                    std::max(0.0, (view_height - 1) / 2)});
+    const double scale = std::min({1.0, (view_width - 2 * margin) / overview_width,
+                                   (view_height - 2 * margin) / overview_height});
+    const double width = overview_width * scale, height = overview_height * scale;
+    return {view_width - margin - width, margin, width, height};
+}
+
+OverviewLayout overview_clamp_layout(double view_width, double view_height, OverviewLayout layout) {
+    const double scale = std::min({1.0, view_width / layout.width, view_height / layout.height});
+    layout.width *= scale;
+    layout.height *= scale;
+    layout.x = std::clamp(layout.x, 0.0, view_width - layout.width);
+    layout.y = std::clamp(layout.y, 0.0, view_height - layout.height);
+    return layout;
+}
+
+OverviewLayout overview_resize_layout(OverviewLayout start, int edges, double delta_x, double delta_y,
+                                      double view_width, double view_height) {
+    const double ax = edges & OverviewLeft ? 1 : edges & OverviewRight ? 0 : 0.5;
+    const double ay = edges & OverviewTop ? 1 : edges & OverviewBottom ? 0 : 0.5;
+    const double anchor_x = start.x + ax * start.width, anchor_y = start.y + ay * start.height;
+    double numerator = 0, denominator = 0;
+    if (edges & (OverviewLeft | OverviewRight)) {
+        numerator += start.width * ((edges & OverviewLeft) ? -delta_x : delta_x);
+        denominator += start.width * start.width;
+    }
+    if (edges & (OverviewTop | OverviewBottom)) {
+        numerator += start.height * ((edges & OverviewTop) ? -delta_y : delta_y);
+        denominator += start.height * start.height;
+    }
+    double maximum = std::numeric_limits<double>::infinity();
+    if (ax > 0) maximum = std::min(maximum, anchor_x / (ax * start.width));
+    if (ax < 1) maximum = std::min(maximum, (view_width - anchor_x) / ((1 - ax) * start.width));
+    if (ay > 0) maximum = std::min(maximum, anchor_y / (ay * start.height));
+    if (ay < 1) maximum = std::min(maximum, (view_height - anchor_y) / ((1 - ay) * start.height));
+    const double minimum = std::min(maximum, std::min(1.0, 32.0 / std::max(start.width, start.height)));
+    const double scale = std::clamp(1 + numerator / denominator, minimum, maximum);
+    const double width = start.width * scale, height = start.height * scale;
+    return {anchor_x - ax * width, anchor_y - ay * height, width, height};
+}
+
+int overview_hit_test(double x, double y, double width, double height, OverviewViewport viewport) {
+    if (x < 0 || y < 0 || x > width || y > height)
+        return OverviewOutside;
+    const double border_x = std::min(5.0, width / 4);
+    const double border_y = std::min(5.0, height / 4);
+    int edges = 0;
+    if (x <= border_x) edges |= OverviewLeft;
+    if (width - x <= border_x) edges |= OverviewRight;
+    if (y <= border_y) edges |= OverviewTop;
+    if (height - y <= border_y) edges |= OverviewBottom;
+    if (edges)
+        return edges;
+    const double left = viewport.left * width, right = viewport.right * width;
+    const double top = viewport.top * height, bottom = viewport.bottom * height;
+    if (!viewport.visible || x < left || x > right || y < top || y > bottom)
+        return OverviewBackground;
+    return OverviewMove;
 }

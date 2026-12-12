@@ -57,9 +57,13 @@ Launch the viewer with no argument to open an empty window, or pass an image pat
 ./build/vliv-portable https://example.test/khufu
 ```
 
-You can also enter a path or URL in the window and press Enter, click **Open** to choose a local file, or drag and drop a file onto the window. Use **Fit** to fit the image to the viewing area. Scroll over the image to zoom (the fitted size is the zoom-out limit) and drag with the left mouse button to pan.
+You can also enter a path or URL in the window and press Enter, click **Open** to choose a local file, or drag and drop a file onto the window. Use **Fit** to fit the image to the viewing area. Scroll over the image to zoom (the fitted size is the zoom-out limit) and drag with the left mouse button to pan; dragging keeps the image within the viewing area.
+
+The window's size and position are restored on the next launch.
 
 Use **Max** to reach the zoom-in limit. Pyramidal images are limited to their full-resolution level (one image pixel per screen coordinate), unless fitting the image requires more magnification. Single-level images retain the 64× limit.
+
+For pyramidal images, drag the highlighted visible area in the translucent overview to move around the image, drag the overview background to reposition it, or drag its outer border to resize it. The overview's position and size are saved for the next launch.
 
 Use **Recent** to browse recently opened sources, with the most recently opened first, or **Clear Recent** to remove the saved recent list.
 
