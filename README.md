@@ -59,6 +59,8 @@ Launch the viewer with no argument to open an empty window, or pass an image pat
 
 You can also enter a path or URL in the window and press Enter, click **Open** to choose a local file, or drag and drop a file onto the window. Use **Fit** to fit the image to the viewing area. Scroll over the image to zoom (the fitted size is the zoom-out limit) and drag with the left mouse button to pan.
 
+Use **Recent** to browse recently opened sources, or **Clear Recent** to remove the saved recent list.
+
 Enter or drag a folder path, or click **Folder**, to browse its supported images and subfolders as a gallery. Unsupported files are omitted; a recognized image that cannot be decoded shows an error. Click an image to open it or a folder to browse it; **Up** opens the parent folder and **Images** returns to the gallery. TIFF previews use the existing libvips TIFF reader and pyramid levels.
 
 The URL form for a Khufu server should be its base URL (or its `/info` endpoint). The catalog opens as a gallery with image dimensions, tile dimensions, and level counts. Click a thumbnail to open an image, and use **Images** to return to the gallery. Previews use the pyramid level whose longest side is closest to 512 pixels.

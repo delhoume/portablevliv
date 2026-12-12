@@ -289,6 +289,16 @@ struct Viewer {
         recent_index = recent.size() - 1;
         save_recent();
     }
+    void clear_recent() {
+        recent.clear();
+        recent_index = 0;
+        save_recent();
+        if (recent_open) {
+            const bool was_gallery_open = gallery_open;
+            show_recent();
+            gallery_open = was_gallery_open;
+        }
+    }
     void show_recent() {
         std::vector<LocalGalleryItem> items;
         for (auto it = recent.rbegin(); it != recent.rend(); ++it) {
@@ -1087,6 +1097,11 @@ int main(int argc, char **argv) {
                 else
                     viewer.show_recent();
             }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(viewer.recent.empty());
+            if (ImGui::Button("Clear Recent"))
+                viewer.clear_recent();
+            ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::SetNextItemWidth(-1);
             if (ImGui::InputText("##path", viewer.path, sizeof(viewer.path),

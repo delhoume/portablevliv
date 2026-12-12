@@ -3,3 +3,6 @@
 /build
 /build
 ._Makefile
+/build
+build/vliv-portable
+/.github
